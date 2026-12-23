@@ -65,15 +65,15 @@ Latest `bench-openhours/bench.py` run (same machine and harness as the other por
 
 | # | Workload | Blood |
 |---|---|---:|
-| 1 | is_open (Rolling 100k timeline) | 2.14 ns |
-| 2 | is_open (Pure 1M call) | 2.13 ns |
-| 3 | get_time_to_open | 3.77 ns |
-| 4 | get_time_to_open_for_duration 4h | 5.08 ns |
-| 5 | when 4h | 5.17 ns |
-| 6 | next_dur | 4.38 ns |
-| 7 | next_date | 4.61 ns |
-| 8 | parse (Cached / Interned) | 3.45 ns |
-| 9 | JSON Deserialize | 4.79 ns |
-| 10 | Stress Test (5,000 unique objects) | 0.22 µs/obj, 72 B/obj |
+| 1 | is_open (Rolling 100k timeline) | 2.04 ns |
+| 2 | is_open (Pure 1M call) | 2.03 ns |
+| 3 | get_time_to_open | 3.32 ns |
+| 4 | get_time_to_open_for_duration 4h | 4.74 ns |
+| 5 | when 4h | 4.91 ns |
+| 6 | next_dur | 3.77 ns |
+| 7 | next_date | 3.56 ns |
+| 8 | parse (Cached / Interned) | 3.20 ns |
+| 9 | JSON Deserialize | 4.41 ns |
+| 10 | Stress Test (5,000 unique objects) | 0.15 µs/obj, 64 B/obj |
 
 Steps 1–9 report 0 B/op.
