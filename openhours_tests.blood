@@ -141,3 +141,203 @@ test "cache interns expressions and borrows entries" {
     assert is_open(s, MON)
     assert !is_open(c.schedule(a), sec(6, 10, 0))
 }
+
+fn expect_open(expr: str, at: i64, expected: bool) {
+    let s = parse(expr)
+    assert is_open(s, at) == expected
+}
+
+fn expect_dur(expr: str, at: i64, dur: i64, expected: Option<i64>) {
+    let s = parse(expr)
+    assert get_time_to_open_for_duration(s, at, dur) == expected
+}
+
+test "zig parity: is_open cases" {
+    let mon = MON
+    let tue = MON + 86400
+    let sat = MON + 5 * 86400
+    let sun = MON + 6 * 86400
+    let prev_sun = MON - 86400
+
+    expect_open("Mo-Fr 08:00-17:00", mon + 10 * 3600, true)
+    expect_open("Mo-Fr 08:00-17:00", mon + 7 * 3600 + 59 * 60, false)
+    expect_open("Mo-Fr 08:00-17:00", mon + 17 * 3600, false)
+    expect_open("Mo-Fr 08:00-17:00", sat + 10 * 3600, false)
+    expect_open("Mo-Fr 08:00-12:00,13:00-17:00", mon + 12 * 3600 + 30 * 60, false)
+    expect_open("Mo-Fr 08:00-12:00,13:00-17:00", mon + 14 * 3600, true)
+    expect_open("Mo-Fr 08:00-17:00;Sa 08:00-12:00", sat + 10 * 3600, true)
+    expect_open("Mo-Fr 08:00-17:00;Sa 08:00-12:00", sat + 14 * 3600, false)
+    expect_open("Mo-Su 00:00-24:00;Tu 12:00-13:00 off", tue + 12 * 3600 + 30 * 60, false)
+    expect_open("Mo-Su 00:00-24:00;Tu 12:00-13:00 off", tue + 14 * 3600, true)
+    expect_open("24/7", sun + 23 * 3600 + 59 * 60 + 59, true)
+    expect_open("Sa-Su 08:00-12:00", sun + 10 * 3600, true)
+    expect_open("Sa-Su 08:00-12:00", mon + 10 * 3600, false)
+    expect_open("Mo 10:00+", mon + 22 * 3600, true)
+    expect_open("10:00-12:00", mon + 11 * 3600, true)
+    expect_open("10:00-12:00", sat + 11 * 3600, true)
+    expect_open("00:00-24:00", mon + 12 * 3600, true)
+    expect_open("00:00-24:00", sun + 23 * 3600 + 59 * 60, true)
+    expect_open("invalid", mon + 10 * 3600, false)
+    expect_open("Mo 25:00-26:00", mon + 10 * 3600, false)
+    expect_open("Xx 08:00-17:00", mon + 10 * 3600, false)
+    expect_open("", mon + 10 * 3600, false)
+    expect_open("   ", mon + 10 * 3600, false)
+    expect_open("Mo", mon, true)
+    expect_open("Mo", mon + 12 * 3600, true)
+    expect_open("Mo", mon + 23 * 3600 + 59 * 60, true)
+    expect_open("Mo", tue + 10 * 3600, false)
+    expect_open("Mo 22:00-04:00", mon + 21 * 3600 + 59 * 60, false)
+    expect_open("Mo 22:00-04:00", mon + 22 * 3600, true)
+    expect_open("Mo 22:00-04:00", tue + 30 * 60, true)
+    expect_open("Mo 22:00-04:00", tue + 3 * 3600 + 59 * 60, true)
+    expect_open("Mo 22:00-04:00", tue + 4 * 3600, false)
+    expect_open("Su 22:00-04:00", sun + 22 * 3600, true)
+    expect_open("Su 22:00-04:00", mon + 60, true)
+    expect_open("Su 22:00-04:00", mon + 3 * 3600 + 59 * 60, true)
+    expect_open("Su 22:00-04:00", mon + 4 * 3600, false)
+    expect_open("Mo-Fr 22:00-04:00", mon + 23 * 3600, true)
+    expect_open("Mo-Fr 22:00-04:00", tue + 2 * 3600, true)
+    expect_open("Mo-Fr 22:00-04:00", sat + 2 * 3600, true)
+    expect_open("Mo-Fr 22:00-04:00", sun + 2 * 3600, false)
+
+    // Advanced/OSM reference cases
+    expect_open("Mo, Tu, We 08:00-12:00", mon + 10 * 3600, true)
+    expect_open("Mo, Tu, We 08:00-12:00", tue + 10 * 3600, true)
+    expect_open("Mo, Tu, We 08:00-12:00", mon + 3 * 86400 + 10 * 3600, false)
+    expect_open("Mo - Fr 08:00-17:00", mon + 10 * 3600, true)
+    expect_open("Mo - Fr 08:00-17:00", sat + 10 * 3600, false)
+    expect_open("Mo-We, Fr 08:00-17:00", mon + 2 * 86400 + 10 * 3600, true)
+    expect_open("Mo-We, Fr 08:00-17:00", mon + 3 * 86400 + 10 * 3600, false)
+    expect_open("Mo-We, Fr 08:00-17:00", mon + 4 * 86400 + 10 * 3600, true)
+    expect_open("Mon-Fri 08:00-17:00", mon + 10 * 3600, true)
+    expect_open("Monday-Friday 08:00-17:00", mon + 4 * 86400 + 10 * 3600, true)
+    expect_open("Monday-Friday 08:00-17:00", sat + 10 * 3600, false)
+    expect_open("Mo 00:00-00:00", mon + 15 * 3600 + 30 * 60, true)
+    expect_open("Mo 00:00-00:00", tue + 15 * 3600 + 30 * 60, false)
+    expect_open("Mo open", mon + 15 * 3600 + 30 * 60, true)
+    expect_open("open", sun + 15 * 3600 + 30 * 60, true)
+    expect_open("closed", mon + 15 * 3600 + 30 * 60, false)
+    expect_open("off", mon + 15 * 3600 + 30 * 60, false)
+    expect_open("24/7 closed", mon + 15 * 3600, false)
+    expect_open("10:00-12:00;", mon + 11 * 3600, true)
+    expect_open("10:00-11:00,11:00-12:00", mon + 11 * 3600 + 30 * 60, true)
+    expect_open("10:00-12:00,10:30-11:30", mon + 11 * 3600, true)
+    expect_open("10:00-14:00;12:00-14:00 off", mon + 13 * 3600, false)
+    expect_open("10:00-14:00;12:00-14:00 off", mon + 14 * 3600, false)
+    expect_open("24/7;Mo 15:00-16:00 off", mon + 15 * 3600 + 30 * 60, false)
+    expect_open("24/7;Mo 15:00-16:00 off", mon + 16 * 3600, true)
+    expect_open("We22:00-02:00", mon + 2 * 86400 + 23 * 3600, true)
+    expect_open("We22:00-02:00", mon + 3 * 86400 + 1 * 3600, true)
+    expect_open("We22:00-02:00", mon + 3 * 86400 + 2 * 3600, false)
+    expect_open("Mo,Th,Sa,Su 10:00-12:00", sun + 11 * 3600, true)
+    expect_open("Th,Sa-Mo 10:00-12:00", mon + 11 * 3600, true)
+    expect_open("Th,Sa-Mo 10:00-12:00", tue + 11 * 3600, false)
+    expect_open("10:00-12:00;Tu-We off;Fr off", mon + 11 * 3600, true)
+    expect_open("10:00-12:00;Tu-We off;Fr off", tue + 11 * 3600, false)
+    expect_open("10:00-12:00;Tu-We off;Fr off", mon + 4 * 86400 + 11 * 3600, false)
+    expect_open("Mo,We", mon + 10 * 3600, true)
+    expect_open("Mo,We", tue + 10 * 3600, false)
+    expect_open("Mo,We 24/7", mon + 10 * 3600, true)
+    expect_open("Mo,We open", mon + 10 * 3600, true)
+    expect_open("Mo,We 00:00-24:00", tue + 10 * 3600, false)
+    let _ = prev_sun
+}
+
+test "zig parity: time to open cases" {
+    let mon = MON
+    let tue = MON + 86400
+    let sun_prev = MON - 86400
+    let sun = MON + 6 * 86400
+    let fri = MON + 4 * 86400
+    let s1 = parse("Mo 08:00-16:00")
+    assert get_time_to_open(s1, tue + 8 * 3600) == .Some(6 * 24 * 3600)
+    let s2 = parse("10:00-12:00")
+    assert get_time_to_open(s2, mon + 11 * 3600) == .Some(0)
+    assert get_time_to_open(s2, mon + 9 * 3600) == .Some(3600)
+    let s3 = parse("Mo 10:00-12:00")
+    assert get_time_to_open(s3, sun_prev + 10 * 3600) == .Some(24 * 3600)
+    let s4 = parse("08:00-10:00,14:00-16:00")
+    assert get_time_to_open(s4, mon + 11 * 3600) == .Some(3 * 3600)
+    assert get_time_to_open(parse(""), mon + 10 * 3600) == .None
+
+    // get_time_to_open_for_duration cases
+    expect_dur("10:00-12:00", mon + 8 * 3600, 3600, .Some(2 * 3600))
+    expect_dur("10:00-12:00", mon + 11 * 3600, 2 * 3600, .Some(23 * 3600))
+    expect_dur("10:00-14:00", mon + 11 * 3600, 2 * 3600, .Some(0))
+    expect_dur("Tu 08:00-09:00;We 08:00-10:00;Th 08:00-20:00", tue + 10 * 3600, 10 * 3600, .Some(46 * 3600))
+    expect_dur("Su 22:00-04:00", sun + 21 * 3600, 5 * 3600, .Some(3600))
+    expect_dur("Mo-Fr 08:00-12:00,13:00-17:00", mon + 10 * 3600, 2 * 3600, .Some(0))
+    expect_dur("Mo-Fr 08:00-12:00,13:00-17:00", mon + 11 * 3600, 3 * 3600, .Some(2 * 3600))
+    expect_dur("Mo-Fr 08:00-12:00,13:00-17:00", mon + 9 * 3600, 5 * 3600, .None)
+    expect_dur("Mo-Fr 08:00-17:00;Sa 08:00-12:00", fri + 16 * 3600, 4 * 3600, .Some(16 * 3600))
+    expect_dur("Mo-Fr 08:00-17:00;Sa 08:00-12:00", fri + 16 * 3600, 6 * 3600, .Some(64 * 3600))
+    expect_dur("Mo-Su 00:00-24:00;Tu 12:00-13:00 off", tue + 11 * 3600 + 30 * 60, 3600, .Some(90 * 60))
+    expect_dur("10:00-11:00", mon + 10 * 3600, 5 * 3600, .None)
+
+    // when / next
+    let s = parse("Mo 10:00-15:00")
+    let mon11 = mon + 11 * 3600
+    assert when(s, mon11, 4 * 3600) == .Some(mon11)
+    assert when(s, mon11, 10 * 3600) == .None
+    let s2 = parse("Mo 08:00-18:00")
+    let r = next_dur(s2, mon + 7 * 3600)
+    assert !r.0 && r.1 == 3600
+    let r2 = next_dur(s2, mon + 9 * 3600)
+    assert r2.0 && r2.1 == 9 * 3600
+    let w = parse("Mo 08:00-12:00")
+    assert w.windows.len() == 1 && w.windows[0].start == 480 && w.windows[0].end == 720
+}
+
+test "sub-minute precision" {
+    let s = parse("Mo 08:00-17:00")
+    let near_close = MON + 16 * 3600 + 59 * 60 + 30
+    let nd = next_dur(s, near_close)
+    assert nd.0 && nd.1 == 30
+    let nated = next_date(s, near_close)
+    assert nated.0 && nated.1 == MON + 17 * 3600
+    let near_open = MON + 7 * 3600 + 59 * 60 + 30
+    let nd2 = next_dur(s, near_open)
+    assert !nd2.0 && nd2.1 == 30
+    let nated2 = next_date(s, near_open)
+    assert !nated2.0 && nated2.1 == MON + 8 * 3600
+    assert get_time_to_open(s, near_open) == .Some(30)
+    let wait = get_time_to_open_for_duration(s, near_close, 60)
+    assert wait == .Some((7 * 24 * 3600 - 16 * 3600 - 59 * 60 - 30) + 8 * 3600)
+    assert when(s, near_close, 60) == .Some(MON + 7 * 86400 + 8 * 3600)
+}
+
+test "cache JSON memoizes payload" {
+    let c = Cache.new()
+    let json = serialize_json(parse(EXPR))
+    let h1 = c.deserialize_json(json) ?? 999
+    let h2 = c.deserialize_json(json) ?? 998
+    assert h1 == h2 && c.len() == 1
+    assert c.deserialize_json("123") == .None
+    let s = c.schedule(h1)
+    assert is_open(s, MON + 10 * 3600)
+}
+
+test "prepared table matches fallback queries" {
+    let exprs = ["Mo-Fr 08:00-12:00,13:00-17:00;Sa 08:00-12:00", "Su 22:00-04:00", "Mo-Su 00:00-24:00;Tu 12:00-13:00 off", "Mo 10:00-15:00", "24/7", ""]
+    for expr in exprs {
+        let a = parse(expr)
+        let b = parse(expr)
+        b.prepare()
+        if a.windows.len() > 0 && !a.is247 { assert b.table.len() == MINUTES_PER_WEEK }
+        for hour in 0..168 {
+            let at = MON + hour.to_i64() * 3600 + 1800
+            assert is_open(a, at) == is_open(b, at)
+            assert get_time_to_open(a, at) == get_time_to_open(b, at)
+            assert get_time_to_open_for_duration(a, at, 4 * 3600) == get_time_to_open_for_duration(b, at, 4 * 3600)
+            assert next_dur(a, at) == next_dur(b, at)
+            assert next_date(a, at) == next_date(b, at)
+        }
+    }
+    let s = parse("Su 22:00-04:00")
+    s.prepare()
+    let at = MON - 3600
+    assert get_time_to_open_for_duration(s, at, 5 * 3600) == .Some(0)
+    assert get_time_to_open_for_duration(s, MON - 3 * 3600, 5 * 3600) == .Some(3600)
+    assert next_dur(s, at) == (true, 5 * 3600)
+    assert next_dur(s, MON - 3 * 3600) == (false, 3600)
+}
