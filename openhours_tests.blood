@@ -1,0 +1,143 @@
+namespace openhours
+
+// 2026-05-18 is a Monday.
+const MON: i64 = 1_779_062_400
+
+fn sec(day_offset: i64, hh: i64, mm: i64) -> i64 {
+    MON + day_offset * 86400 + hh * 3600 + mm * 60
+}
+
+const EXPR: str = "Mo-Fr 08:00-12:00, 13:00-17:00; Sa 08:00-12:00"
+
+test "parse window count and flags" {
+    let sch = parse(EXPR)
+    assert sch.windows.len() == 11
+    assert !sch.is247
+    assert sch.expression == EXPR
+    assert sch.bitmask.len() == BITMASK_WORDS
+}
+
+test "parse 24/7" {
+    let s = parse("24/7")
+    assert s.is247
+    assert s.windows.len() == 1
+    assert is_open(s, MON)
+    assert get_time_to_open(s, MON) == .Some(0)
+    assert get_time_to_open_for_duration(s, MON, 10 * 3600) == .Some(0)
+    let nd = next_dur(s, MON)
+    assert nd.0 && nd.1 == 7 * 24 * 3600
+}
+
+test "parse empty expression is never open" {
+    let s = parse("")
+    assert s.windows.len() == 0
+    assert !is_open(s, MON)
+    assert get_time_to_open(s, MON) == .None
+    assert get_time_to_open_for_duration(s, MON, 60) == .None
+    let nd = next_dur(s, MON)
+    assert !nd.0 && nd.1 == 0
+    let nat = next_date(s, MON)
+    assert !nat.0 && nat.1 == MON
+}
+
+test "invalid day and time tokens yield empty schedules" {
+    assert parse("Xx 08:00-09:00").windows.len() == 0
+    assert parse("Mo 25:00-26:00").windows.len() == 0
+}
+
+test "is_open weekday and weekend" {
+    let sch = parse(EXPR)
+    assert is_open(sch, sec(0, 10, 0))
+    assert is_open(sch, sec(0, 8, 0))
+    assert !is_open(sch, sec(0, 7, 59))
+    assert !is_open(sch, sec(0, 12, 0))
+    assert !is_open(sch, sec(0, 12, 30))
+    assert is_open(sch, sec(0, 13, 0))
+    assert !is_open(sch, sec(0, 17, 0))
+    assert is_open(sch, sec(5, 10, 0))
+    assert !is_open(sch, sec(5, 13, 0))
+    assert !is_open(sch, sec(6, 10, 0))
+}
+
+test "get_time_to_open before during gaps weekend" {
+    let sch = parse(EXPR)
+    assert get_time_to_open(sch, sec(0, 7, 0)) == .Some(3600)
+    assert get_time_to_open(sch, sec(0, 10, 0)) == .Some(0)
+    assert get_time_to_open(sch, sec(0, 12, 30)) == .Some(1800)
+    assert get_time_to_open(sch, sec(0, 18, 0)) == .Some(14 * 3600)
+    assert get_time_to_open(sch, sec(6, 10, 0)) == .Some(22 * 3600)
+}
+
+test "get_time_to_open_for_duration and when" {
+    let sch = parse(EXPR)
+    assert get_time_to_open_for_duration(sch, sec(0, 10, 0), 2 * 3600) == .Some(0)
+    assert get_time_to_open_for_duration(sch, sec(0, 10, 0), 4 * 3600) == .Some(3 * 3600)
+    assert when(sch, sec(0, 10, 0), 4 * 3600) == .Some(sec(0, 13, 0))
+    assert get_time_to_open_for_duration(sch, sec(0, 10, 0), 0) == .Some(0)
+    assert get_time_to_open_for_duration(sch, sec(0, 10, 0), 7 * 24 * 3600 + 1) == .None
+}
+
+test "next_dur and next_date" {
+    let sch = parse(EXPR)
+    let nd = next_dur(sch, sec(0, 10, 0))
+    assert nd.0 && nd.1 == 2 * 3600
+    let nat = next_date(sch, sec(0, 10, 0))
+    assert nat.0 && nat.1 == sec(0, 12, 0)
+    let nd2 = next_dur(sch, sec(0, 12, 30))
+    assert !nd2.0 && nd2.1 == 1800
+    let nat2 = next_date(sch, sec(0, 12, 30))
+    assert !nat2.0 && nat2.1 == sec(0, 13, 0)
+}
+
+test "JSON round trip" {
+    let sch = parse(EXPR)
+    let json = serialize_json(sch)
+    assert json == "\"Mo-Fr 08:00-12:00, 13:00-17:00; Sa 08:00-12:00\""
+    let back = deserialize_json(json)?
+    assert back.expression == EXPR
+    assert back.windows.len() == sch.windows.len()
+    assert deserialize_json(serialize_json(parse("24/7")))?.is247
+    assert deserialize_json("\"a\\u0041b\"")?.expression == "aAb"
+    let bad = deserialize_json("123") catch { std.json.Bad { .. } => parse("") }
+    assert bad.windows.len() == 0
+}
+
+test "cross-midnight and wrapped week boundary" {
+    let late = parse("Fr 18:00-02:00")
+    // Friday 18:00 is day 4 -> week minute 4*1440 + 18*60 = 6840.
+    assert is_open(late, sec(4, 19, 0))
+    assert !is_open(late, sec(4, 1, 0))
+    // Saturday 01:00 is the wrap tail of Friday's window.
+    assert is_open(late, sec(5, 1, 0))
+    assert get_time_to_open(late, sec(4, 12, 0)) == .Some(6 * 3600)
+    let dur = get_time_to_open_for_duration(late, sec(4, 20, 0), 7 * 3600)
+    assert dur == .Some(6 * 86400 + 22 * 3600)
+
+    let wrapped = parse("Su 22:00-24:00; Mo 00:00-02:00")
+    assert is_open(wrapped, sec(6, 23, 0))
+    assert is_open(wrapped, sec(0, 1, 0))
+    assert get_time_to_open_for_duration(wrapped, sec(6, 23, 0), 3 * 3600) == .Some(0)
+    let nd = next_dur(wrapped, sec(6, 23, 0))
+    assert nd.0 && nd.1 == 3 * 3600
+}
+
+test "unterminated JSON payload fails" {
+    let bad = deserialize_json("\"bad") catch { std.json.Bad { .. } => parse("") }
+    assert bad.windows.len() == 0
+}
+
+test "cache interns expressions and borrows entries" {
+    let c = Cache.new()
+    let a = c.parse(EXPR)
+    let b = c.parse(EXPR)
+    assert a == b
+    assert c.len() == 1
+    let always = c.parse("24/7")
+    assert always != a
+    assert c.len() == 2
+    let back = c.parse(EXPR)
+    assert back == a
+    let s = c.schedule(always)
+    assert is_open(s, MON)
+    assert !is_open(c.schedule(a), sec(6, 10, 0))
+}
