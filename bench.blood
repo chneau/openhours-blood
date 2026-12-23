@@ -5,7 +5,7 @@ const START: i64 = 1_779_062_400
 const FOUR_HOURS: i64 = 4 * 3600
 const TARGET_NS: u64 = 500_000_000
 const MAX_REPS: u64 = 1 << 20
-const TYPICAL: str = "Mo-Fr 08:00-12:00,13:00-17:00;Sa 08:00-12:00"
+const TYPICAL: str = "Mo-Fr 08:00-12:00, 13:00-17:00; Sa 08:00-12:00"
 
 fn from168(i: u64) -> i64 {
     START + (i % 168).to_i64() * 3600
@@ -70,6 +70,10 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     let sch = openhours.parse(TYPICAL)
     sch.prepare()
     let fixed_time = START + 10 * 3600
+    let hour_timeline: Vec<i64> = Vec.with_capacity(168)
+    for i in 0..168 {
+        hour_timeline.push(START + i.to_i64() * 3600)
+    }
 
     // 1. is_open (Rolling 100k timeline)
     let timeline: Vec<i64> = Vec.with_capacity(100_000)
@@ -85,26 +89,26 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
 
     // 3. get_time_to_open
     measure(3, "get_time_to_open", 10_000, mut sch,
-        { s, i => (openhours.get_time_to_open(s, from168(i)) ?? 0).to_u64() })?
+        { s, i => (openhours.get_time_to_open(s, hour_timeline[i % 168]) ?? 0).to_u64() })?
 
     // 4. get_time_to_open_for_duration 4h
     measure(4, "get_time_to_open_for_duration 4h", 10_000, mut sch,
-        { s, i => (openhours.get_time_to_open_for_duration(s, from168(i), FOUR_HOURS) ?? 0).to_u64() })?
+        { s, i => (openhours.get_time_to_open_for_duration(s, hour_timeline[i % 168], FOUR_HOURS) ?? 0).to_u64() })?
 
     // 5. when 4h
     measure(5, "when 4h", 10_000, mut sch,
-        { s, i => (openhours.when(s, from168(i), FOUR_HOURS) ?? 0).to_u64() })?
+        { s, i => (openhours.when(s, hour_timeline[i % 168], FOUR_HOURS) ?? 0).to_u64() })?
 
     // 6. next_dur
     measure(6, "next_dur", 10_000, mut sch,
         { s, i => {
-            let r = openhours.next_dur(s, from168(i))
+            let r = openhours.next_dur(s, hour_timeline[i % 168])
             r.1.to_u64().wrapping_add(if r.0 { 1 } else { 0 })
         } })?
 
     // 7. next_date
     measure(7, "next_date", 10_000, mut sch,
-        { s, i => openhours.next_date(s, from168(i)).1.to_u64() })?
+        { s, i => openhours.next_date(s, hour_timeline[i % 168]).1.to_u64() })?
 
     // 8. parse (Cached / Interned)
     let cache = openhours.Cache.new()
@@ -123,14 +127,14 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             c.entries.items[h].windows.len()
         } })?
 
-    // 10. Stress Test (5,000 unique objects)
+    // 10. Stress Test (5,000 unique objects): precomputed distinct expressions.
     let pool: Vec<str> = Vec.with_capacity(5_000)
     for i in 0..5_000 {
-        let a = 8 + (i % 12)
+        let a = 6 + (i % 12)
         let b = (i / 12) % 60
-        let c = 12 + (i / 8) % 8
-        let d = (i * 7) % 60
-        let s = std.text.with_capacity(40)
+        let c = 18 + (i / 720) % 5
+        let d = (i / 3600) % 60
+        let s = std.text.with_capacity(24)
         s.push("Mo-Fr ")
         push2(mut s, a)
         s.push_byte(':')

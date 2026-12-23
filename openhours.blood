@@ -31,6 +31,9 @@ pub struct Schedule {
     /// Optional per-minute query table built by `prepare()`:
     /// `tbl[m] = (open ? 0x8000 : 0) | minutes to the next transition`.
     pub table: Vec<u16>
+    /// Length in minutes of the next open run at each closed minute (0 when
+    /// open), built by `prepare()` for the duration search.
+    pub table_run: Vec<u16>
 }
 
 pub fn Schedule.window_count(s: Schedule) -> u64 { s.windows.len() }
@@ -55,13 +58,9 @@ pub fn Cache.new() -> Cache {
 
 pub fn Cache.len(c: Cache) -> u64 { c.entries.len() }
 
-/// Look up or parse `expression`; returns the cached handle.
-@inline(always)
-pub fn Cache.parse(mut c: Cache, expression: str) -> u64 {
-    if c.has_a && c.entries.items[c.l1a].expression == expression {
-        return c.l1a
-    }
-    if c.has_b && c.entries.items[c.l1b].expression == expression {
+@inline(never)
+fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
+    if c.has_b && str_eq(c.entries.items[c.l1b].expression, expression) {
         let hit = c.l1b
         c.l1b = c.l1a
         c.has_b = c.has_a
@@ -88,19 +87,64 @@ pub fn Cache.parse(mut c: Cache, expression: str) -> u64 {
     handle
 }
 
-/// Deserialize a JSON payload through the cache. Memoizes the last payload,
-/// matching the hot "same JSON string repeatedly" pattern of the other ports.
+/// Look up or parse `expression`; returns the cached handle.
 @inline(always)
-pub fn Cache.deserialize_json(mut c: Cache, json: str) -> Option<u64> {
-    if c.has_last_json && c.last_json == json {
-        return .Some(c.last_json_handle)
+pub fn Cache.parse(mut c: Cache, expression: str) -> u64 {
+    if c.has_a && str_eq(c.entries.items[c.l1a].expression, expression) {
+        return c.l1a
     }
+    Cache.parse_slow(mut c, expression)
+}
+
+@inline(never)
+fn Cache.deserialize_json_slow(mut c: Cache, json: str) -> Option<u64> {
     let expr = std.json.decode<str>(json) catch { std.json.Bad { .. } => return .None }
     let handle = c.parse(expr)
     c.last_json = json.clone()
     c.last_json_handle = handle
     c.has_last_json = true
     .Some(handle)
+}
+
+/// Deserialize a JSON payload through the cache. Memoizes the last payload,
+/// matching the hot "same JSON string repeatedly" pattern of the other ports.
+@inline(always)
+pub fn Cache.deserialize_json(mut c: Cache, json: str) -> Option<u64> {
+    if c.has_last_json && str_eq(c.last_json, json) {
+        return .Some(c.last_json_handle)
+    }
+    Cache.deserialize_json_slow(mut c, json)
+}
+
+@inline(always)
+fn str_eq(a: str, b: str) -> bool {
+    let n = a.len()
+    if n != b.len() { return false }
+    if n == 0 { return true }
+    let ab: [u8] = a
+    let bb: [u8] = b
+    if n >= 32 {
+        let i: u64 = 0
+        while i + 32 <= n {
+            let va = std.simd.u8x32.load(ab, i)
+            let vb = std.simd.u8x32.load(bb, i)
+            if !(va == vb).all() { return false }
+            i += 32
+        }
+        if i < n {
+            let t = n - 32
+            let va = std.simd.u8x32.load(ab, t)
+            let vb = std.simd.u8x32.load(bb, t)
+            if !(va == vb).all() { return false }
+        }
+        return true
+    }
+    let i: u64 = 0
+    while i < n {
+        if ab[i] != bb[i] { return false }
+        i += 1
+    }
+    true
 }
 
 /// Borrow the cached schedule for `handle`.
@@ -110,8 +154,48 @@ pub fn Cache.schedule(c: Cache, handle: u64) -> view Schedule from { c } {
 }
 
 @inline(always)
+fn is_trim_ws(b: u8) -> bool {
+    b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 12
+}
+
+@inline(always)
+fn trim_bounds(s: str, lo: u64, hi: u64) -> (u64, u64) {
+    let a = lo
+    while a < hi {
+        if !is_trim_ws(s.byte(a)) { break }
+        a += 1
+    }
+    let b = hi
+    while b > a {
+        if !is_trim_ws(s.byte(b - 1)) { break }
+        b -= 1
+    }
+    (a, b)
+}
+
+@inline(always)
+fn trim_ascii(s: str) -> view str {
+    let n = s.len()
+    let bounds = trim_bounds(s, 0, n)
+    if bounds.0 == 0 && bounds.1 == n { return s }
+    s[bounds.0..bounds.1]
+}
+
+@inline(always)
+fn eq_ci_lit(s: str, lit: str) -> bool {
+    let n = s.len()
+    if n != lit.len() { return false }
+    let i: u64 = 0
+    while i < n {
+        if std.text.ascii_lower(s.byte(i)) != lit.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+@inline(always)
 fn day_index(token: str) -> Option<u8> {
-    let t = token.trim_view()
+    let t: view str = trim_ascii(token)
     if t.len() < 2 { return .None }
     let a = std.text.ascii_lower(t.byte(0))
     let b = std.text.ascii_lower(t.byte(1))
@@ -157,7 +241,7 @@ fn ends_with_ci(s: str, suffix: str) -> bool {
 
 @inline(always)
 fn parse_time_min(input: str) -> Option<u32> {
-    let t = input.trim_view()
+    let t: view str = trim_ascii(input)
     let n = t.len()
     if n == 0 { return .None }
     if n == 5 {
@@ -198,7 +282,8 @@ fn parse_day_mask(day_part: str) -> Option<u8> {
     loop {
         let comma = find_byte_from(day_part, ',', start)
         let end = if comma == NOT_FOUND { n } else { comma }
-        let group = day_part[start..end].trim_view()
+        let raw_group: view str = day_part[start..end]
+        let group: view str = trim_ascii(raw_group)
         if group.len() > 0 {
             if group == "*" {
                 mask |= ALL_DAYS
@@ -286,14 +371,14 @@ fn set_range(mut bm: [u64; 158], lo: u64, hi: u64, value: bool) {
 
 @inline(always)
 fn apply_rule(mut bm: [u64; 158], rule_raw: str) {
-    let rule = rule_raw.trim_view()
+    let rule: view str = trim_ascii(rule_raw)
     let rlen = rule.len()
     if rlen == 0 { return }
-    if std.text.eq_ignore_ascii_case(rule, "off") || std.text.eq_ignore_ascii_case(rule, "closed") {
+    if eq_ci_lit(rule, "off") || eq_ci_lit(rule, "closed") {
         fill_bitmask(mut bm, false)
         return
     }
-    if std.text.eq_ignore_ascii_case(rule, "open") || rule == "24/7" {
+    if eq_ci_lit(rule, "open") || rule == "24/7" {
         fill_bitmask(mut bm, true)
         return
     }
@@ -317,8 +402,9 @@ fn apply_rule(mut bm: [u64; 158], rule_raw: str) {
             break
         }
     }
-    let day_part = rule[0..cut].trim_view()
-    let time_part = if cut < n { rule[cut..n].trim_view() } else { rule[0..0].trim_view() }
+    let day_raw: view str = rule[0..cut]
+    let day_part: view str = trim_ascii(day_raw)
+    let time_part: view str = if cut < n { trim_ascii(rule[cut..n]) } else { rule[0..0] }
     let mask_opt = if day_part.len() > 0 { parse_day_mask(day_part) } else { Option.Some(ALL_DAYS) }
     if mask_opt is .None { return }
     let mask = mask_opt ?? 0
@@ -328,7 +414,8 @@ fn apply_rule(mut bm: [u64; 158], rule_raw: str) {
     if time_part.len() == 0 {
         for d in 0..7u64 {
             if (mask.to_u32() & (1 << d.to_u32())) != 0 {
-                set_range(mut bm, d * DAY_MINUTES, d * DAY_MINUTES + DAY_MINUTES, value)
+                let base = d * DAY_MINUTES
+                set_bit_range(mut bm, base, base + DAY_MINUTES, value)
             }
         }
         return
@@ -339,12 +426,14 @@ fn apply_rule(mut bm: [u64; 158], rule_raw: str) {
     loop {
         let comma = find_byte_from(time_part, ',', tstart)
         let tend = if comma == NOT_FOUND { tn } else { comma }
-        let group = time_part[tstart..tend].trim_view()
+        let time_raw: view str = time_part[tstart..tend]
+        let group: view str = trim_ascii(time_raw)
         if group.len() > 0 {
             if group == "24/7" || group == "00:00-24:00" || group == "00:00-00:00" {
                 for d in 0..7u64 {
                     if (mask.to_u32() & (1 << d.to_u32())) != 0 {
-                        set_range(mut bm, d * DAY_MINUTES, d * DAY_MINUTES + DAY_MINUTES, value)
+                        let base = d * DAY_MINUTES
+                        set_bit_range(mut bm, base, base + DAY_MINUTES, value)
                     }
                 }
             } else {
@@ -370,7 +459,12 @@ fn apply_rule(mut bm: [u64; 158], rule_raw: str) {
                         if (mask.to_u32() & (1 << d.to_u32())) == 0 { continue }
                         let lo = d * DAY_MINUTES + start
                         let hi = if start > end { (d + 1) * DAY_MINUTES + end } else { d * DAY_MINUTES + end }
-                        set_range(mut bm, lo, hi, value)
+                        if hi <= lo { continue }
+                        if hi <= MINUTES_PER_WEEK {
+                            set_bit_range(mut bm, lo, hi, value)
+                        } else {
+                            set_range(mut bm, lo, hi, value)
+                        }
                     }
                 }
             }
@@ -380,10 +474,49 @@ fn apply_rule(mut bm: [u64; 158], rule_raw: str) {
     }
 }
 
+@inline(always)
+fn scan_word(mut windows: Vec<TimeWindow>, run_start_in: u64, w: u64, word: u64) -> u64 {
+    let run_start = run_start_in
+    if word == 0 {
+        if run_start != NOT_FOUND {
+            windows.push(TimeWindow { start: run_start.to_u32(), end: (w << 6).to_u32() })
+            return NOT_FOUND
+        }
+        return run_start
+    }
+    if word == ALL_ONES {
+        if run_start == NOT_FOUND { return w << 6 }
+        return run_start
+    }
+    let base = w << 6
+    let bits = word
+    let offset: u64 = 0
+    while bits != 0 {
+        let zeros = bits.trailing_zeros()
+        if zeros > 0 {
+            if run_start != NOT_FOUND {
+                windows.push(TimeWindow { start: run_start.to_u32(), end: (base + offset + zeros).to_u32() })
+                run_start = NOT_FOUND
+            }
+            offset += zeros
+            bits = bits >> zeros
+            continue
+        }
+        if run_start == NOT_FOUND { run_start = base + offset }
+        let ones = (~bits).trailing_zeros()
+        if ones >= 64 - offset { break }
+        windows.push(TimeWindow { start: run_start.to_u32(), end: (base + offset + ones).to_u32() })
+        run_start = NOT_FOUND
+        offset += ones
+        bits = bits >> ones
+    }
+    run_start
+}
+
 /// Parse an expression and return a standalone schedule.
 pub fn parse(expression: str) -> Schedule {
     let bm: [u64; 158] = [0; 158]
-    let trimmed = expression.trim_view()
+    let trimmed: view str = trim_ascii(expression)
     if trimmed.len() > 0 {
         if trimmed == "24/7" {
             fill_bitmask(mut bm, true)
@@ -402,41 +535,29 @@ pub fn parse(expression: str) -> Schedule {
 
     let windows: Vec<TimeWindow> = Vec.with_capacity(8)
     let run_start: u64 = NOT_FOUND
-    for w in 0..BITMASK_WORDS {
-        let word = bm[w]
-        if word == 0 {
+    let w: u64 = 0
+    while w + 4 <= BITMASK_WORDS {
+        let w0 = bm[w]
+        let w1 = bm[w + 1]
+        let w2 = bm[w + 2]
+        let w3 = bm[w + 3]
+        if (w0 | w1 | w2 | w3) == 0 {
             if run_start != NOT_FOUND {
                 windows.push(TimeWindow { start: run_start.to_u32(), end: (w << 6).to_u32() })
                 run_start = NOT_FOUND
             }
+            w += 4
             continue
         }
-        if word == ALL_ONES {
-            if run_start == NOT_FOUND { run_start = w << 6 }
-            continue
-        }
-        let base = w << 6
-        let bits = word
-        let offset: u64 = 0
-        while bits != 0 {
-            let zeros = bits.trailing_zeros()
-            if zeros > 0 {
-                if run_start != NOT_FOUND {
-                    windows.push(TimeWindow { start: run_start.to_u32(), end: (base + offset + zeros).to_u32() })
-                    run_start = NOT_FOUND
-                }
-                offset += zeros
-                bits = bits >> zeros
-                continue
-            }
-            if run_start == NOT_FOUND { run_start = base + offset }
-            let ones = (~bits).trailing_zeros()
-            if ones >= 64 - offset { break }
-            windows.push(TimeWindow { start: run_start.to_u32(), end: (base + offset + ones).to_u32() })
-            run_start = NOT_FOUND
-            offset += ones
-            bits = bits >> ones
-        }
+        run_start = scan_word(mut windows, run_start, w, w0)
+        run_start = scan_word(mut windows, run_start, w + 1, w1)
+        run_start = scan_word(mut windows, run_start, w + 2, w2)
+        run_start = scan_word(mut windows, run_start, w + 3, w3)
+        w += 4
+    }
+    while w < BITMASK_WORDS {
+        run_start = scan_word(mut windows, run_start, w, bm[w])
+        w += 1
     }
     if run_start != NOT_FOUND {
         windows.push(TimeWindow { start: run_start.to_u32(), end: MINUTES_PER_WEEK.to_u32() })
@@ -444,7 +565,7 @@ pub fn parse(expression: str) -> Schedule {
 
     let is247 = windows.len() == 1 && windows[0].start == 0 && windows[0].end == MINUTES_PER_WEEK.to_u32()
     let expr_copy = expression.clone()
-    Schedule { expression: expr_copy, windows, bitmask: bm, is247, table: Vec.new() }
+    Schedule { expression: expr_copy, windows, bitmask: bm, is247, table: Vec.new(), table_run: Vec.new() }
 }
 
 /// Build the optional per-minute query table used by the fast query paths.
@@ -481,7 +602,17 @@ pub fn Schedule.prepare(mut s: Schedule) {
             t.items[wm_u] = 0x8000 | delta.to_u16()
         }
     }
+    let run_t: Vec<u16> = Vec.filled(MINUTES_PER_WEEK, 0)
+    for wm_u in 0..MINUTES_PER_WEEK {
+        let tv = t.items[wm_u]
+        if (tv & 0x8000) == 0 {
+            let nxt = wm_u + (tv & 0x7fff).to_u64()
+            if nxt >= MINUTES_PER_WEEK { nxt -= MINUTES_PER_WEEK }
+            run_t.items[wm_u] = t.items[nxt] & 0x7fff
+        }
+    }
     s.table = t
+    s.table_run = run_t
 }
 
 pub fn serialize_json(s: Schedule) -> str {
@@ -501,6 +632,10 @@ fn floor_div60(v: i64) -> i64 {
 @inline(always)
 fn week_minute(at: i64) -> u32 {
     if at >= 0 {
+        if at < 0x8000_0000 {
+            let a = at.to_u32()
+            return (a / 60 + 4320) % 10080
+        }
         return ((at.to_u64() / 60 + 4320) % 10080).to_u32()
     }
     let mn = -((-at + 59) / 60)
@@ -592,6 +727,25 @@ pub fn is_open(s: Schedule, at: i64) -> bool {
     bit_at(s, week_minute(at))
 }
 
+@inline(never)
+fn get_time_to_open_search(s: Schedule, wm: u32, sub: i64) -> Option<i64> {
+    let n = s.windows.len()
+    if bit_at(s, wm) { return .Some(0) }
+    let wmu = wm.to_u64()
+    let lo: u64 = 0
+    let hi: u64 = n
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        if s.windows[mid].start.to_u64() <= wmu { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < n {
+        let delta = s.windows[lo].start.to_u64() - wmu
+        return .Some(delta.to_i64().wrapping_mul(60).wrapping_sub(sub))
+    }
+    let delta = s.windows[0].start.to_u64() + MINUTES_PER_WEEK - wmu
+    .Some(delta.to_i64().wrapping_mul(60).wrapping_sub(sub))
+}
+
 /// Seconds until the schedule next opens, or 0 if already open.
 @inline(always)
 pub fn get_time_to_open(s: Schedule, now: i64) -> Option<i64> {
@@ -604,22 +758,9 @@ pub fn get_time_to_open(s: Schedule, now: i64) -> Option<i64> {
     if s.table.len() == MINUTES_PER_WEEK {
         let t = s.table.items[wm.to_u64()]
         if (t & 0x8000) != 0 { return .Some(0) }
-        return .Some((t & 0x7fff).to_i64() * 60 - sub)
+        return .Some((t & 0x7fff).to_i64().wrapping_mul(60).wrapping_sub(sub))
     }
-    if bit_at(s, wm) { return .Some(0) }
-    let wmu = wm.to_u64()
-    let lo: u64 = 0
-    let hi: u64 = n
-    while lo < hi {
-        let mid = (lo + hi) >> 1
-        if s.windows[mid].start.to_u64() <= wmu { lo = mid + 1 } else { hi = mid }
-    }
-    if lo < n {
-        let delta = s.windows[lo].start.to_u64() - wmu
-        return .Some(delta.to_i64() * 60 - sub)
-    }
-    let delta = s.windows[0].start.to_u64() + MINUTES_PER_WEEK - wmu
-    .Some(delta.to_i64() * 60 - sub)
+    get_time_to_open_search(s, wm, sub)
 }
 
 fn has_wrap(s: Schedule) -> bool {
@@ -651,45 +792,10 @@ fn run_len(s: Schedule, k: u64, wrap: bool) -> u32 {
     w.end - w.start
 }
 
-/// Seconds until a window at least `min_duration` long next opens, or 0 if
-/// the schedule is already open and stays open long enough.
-pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -> Option<i64> {
+@inline(never)
+fn duration_search_windows(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Option<i64> {
     let n = s.windows.len()
-    if n == 0 { return .None }
-    if min_duration <= 0 { return .Some(0) }
-    if min_duration > MINUTES_PER_WEEK.to_i64() * 60 { return .None }
-    if s.is247 { return .Some(0) }
-
-    let parts = time_parts(now)
-    let wm = parts.0
-    let sub = parts.1
     let req_min: u32 = ((min_duration + 59) / 60).to_u32()
-    if s.table.len() == MINUTES_PER_WEEK {
-        let limit = wm.to_i64() + MINUTES_PER_WEEK.to_i64()
-        let cur = wm.to_i64()
-        let t0 = s.table.items[wm.to_u64()]
-        if (t0 & 0x8000) != 0 {
-            let close_delta = (t0 & 0x7fff).to_u64()
-            let remaining = close_delta.to_i64() * 60 - sub
-            if remaining >= min_duration { return .Some(0) }
-            cur = wm.to_i64() + close_delta.to_i64()
-        }
-        while cur < limit {
-            let cm = if cur >= MINUTES_PER_WEEK.to_i64() { cur - MINUTES_PER_WEEK.to_i64() } else { cur }
-            let tc = s.table.items[cm.to_u64()]
-            let open_delta = (tc & 0x7fff).to_u64()
-            let open_abs = cur + open_delta.to_i64()
-            if open_abs >= limit { break }
-            let om = if open_abs >= MINUTES_PER_WEEK.to_i64() { open_abs - MINUTES_PER_WEEK.to_i64() } else { open_abs }
-            let to = s.table.items[om.to_u64()]
-            let run_len_t = (to & 0x7fff).to_u64()
-            if run_len_t >= req_min.to_u64() {
-                return .Some((open_abs - wm.to_i64()) * 60 - sub)
-            }
-            cur = open_abs + run_len_t.to_i64()
-        }
-        return .None
-    }
     let wrap = has_wrap(s)
     let count = if wrap { n - 1 } else { n }
 
@@ -705,7 +811,7 @@ pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -
     let prev_len = run_len(s, prev_k, wrap)
     let shift = week_delta(wm, prev_start)
     if shift < prev_len {
-        let remaining = (prev_len - shift).to_i64() * 60 - sub
+        let remaining = (prev_len - shift).to_i64().wrapping_mul(60).wrapping_sub(sub)
         if remaining >= min_duration { return .Some(0) }
     }
 
@@ -722,9 +828,67 @@ pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -
         } else {
             MINUTES_PER_WEEK.to_u32()
         }
-        return .Some(delta.to_i64() * 60 - sub)
+        return .Some(delta.to_i64().wrapping_mul(60).wrapping_sub(sub))
     }
     .None
+}
+
+@inline(always)
+fn duration_search_table(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Option<i64> {
+    let wmu = wm.to_u64()
+    let limit = wmu + MINUTES_PER_WEEK
+    let min_u = min_duration.to_u64()
+    let t0 = s.table.items[wmu]
+    let cur0: u64 = 0
+    if (t0 & 0x8000) != 0 {
+        let close_delta = (t0 & 0x7fff).to_u64()
+        let remaining = close_delta.wrapping_mul(60).to_i64().wrapping_sub(sub)
+        if remaining >= min_duration { return .Some(0) }
+        cur0 = wmu + close_delta
+        if cur0 >= limit { return .None }
+    } else {
+        let open_delta = (t0 & 0x7fff).to_u64()
+        let run_len_t = s.table_run.items[wmu].to_u64()
+        let open_abs = wmu + open_delta
+        if open_abs >= limit { return .None }
+        if run_len_t.wrapping_mul(60) >= min_u {
+            return .Some((open_abs - wmu).wrapping_mul(60).to_i64().wrapping_sub(sub))
+        }
+        cur0 = open_abs + run_len_t
+    }
+    let cur = cur0
+    while cur < limit {
+        let cm = if cur >= MINUTES_PER_WEEK { cur - MINUTES_PER_WEEK } else { cur }
+        let tc = s.table.items[cm]
+        let run_len_t = s.table_run.items[cm].to_u64()
+        let open_delta = (tc & 0x7fff).to_u64()
+        let open_abs = cur + open_delta
+        if open_abs >= limit { break }
+        if run_len_t.wrapping_mul(60) >= min_u {
+            return .Some((open_abs - wmu).wrapping_mul(60).to_i64().wrapping_sub(sub))
+        }
+        cur = open_abs + run_len_t
+    }
+    .None
+}
+
+/// Seconds until a window at least `min_duration` long next opens, or 0 if
+/// the schedule is already open and stays open long enough.
+@inline(always)
+pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -> Option<i64> {
+    let n = s.windows.len()
+    if n == 0 { return .None }
+    if min_duration <= 0 { return .Some(0) }
+    if min_duration > MINUTES_PER_WEEK.to_i64() * 60 { return .None }
+    if s.is247 { return .Some(0) }
+    let parts = time_parts(now)
+    let wm = parts.0
+    let sub = parts.1
+    if s.table.len() == MINUTES_PER_WEEK {
+        duration_search_table(s, wm, sub, min_duration)
+    } else {
+        duration_search_windows(s, wm, sub, min_duration)
+    }
 }
 
 /// Earliest timestamp at or after `from` where the schedule opens for at least `duration` seconds.
@@ -734,6 +898,31 @@ pub fn when(s: Schedule, from: i64, duration: i64) -> Option<i64> {
         .Some(d) => .Some(from + d),
         .None => .None,
     }
+}
+
+@inline(never)
+fn next_dur_windows(s: Schedule, wm: u32, sub: i64) -> (bool, i64) {
+    let wmu = wm.to_u64()
+    let n = s.windows.len()
+    let lo: u64 = 0
+    let hi: u64 = n
+    while lo < hi {
+        let mid = (lo + hi) >> 1
+        if s.windows[mid].end.to_u64() <= wmu { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < n {
+        let w = s.windows[lo]
+        if w.start <= wm {
+            let delta = if lo == n - 1 && s.windows[0].start == 0 && w.end == MINUTES_PER_WEEK.to_u32() {
+                (MINUTES_PER_WEEK - wmu) + s.windows[0].end.to_u64()
+            } else {
+                w.end.to_u64() - wmu
+            }
+            return (true, delta.to_i64().wrapping_mul(60).wrapping_sub(sub))
+        }
+        return (false, (w.start.to_u64() - wmu).to_i64().wrapping_mul(60).wrapping_sub(sub))
+    }
+    (false, (s.windows[0].start.to_u64() + MINUTES_PER_WEEK - wmu).to_i64().wrapping_mul(60).wrapping_sub(sub))
 }
 
 /// `(is_open_now, seconds_until_next_transition)`.
@@ -749,28 +938,9 @@ pub fn next_dur(s: Schedule, from: i64) -> (bool, i64) {
         let t = s.table.items[wm.to_u64()]
         let open_now_t = (t & 0x8000) != 0
         let delta_t = (t & 0x7fff).to_i64()
-        return (open_now_t, delta_t * 60 - sub)
+        return (open_now_t, delta_t.wrapping_mul(60).wrapping_sub(sub))
     }
-    let wmu = wm.to_u64()
-    let lo: u64 = 0
-    let hi: u64 = n
-    while lo < hi {
-        let mid = (lo + hi) >> 1
-        if s.windows[mid].end.to_u64() <= wmu { lo = mid + 1 } else { hi = mid }
-    }
-    if lo < n {
-        let w = s.windows[lo]
-        if w.start <= wm {
-            let delta = if lo == n - 1 && s.windows[0].start == 0 && w.end == MINUTES_PER_WEEK.to_u32() {
-                (MINUTES_PER_WEEK - wmu) + s.windows[0].end.to_u64()
-            } else {
-                w.end.to_u64() - wmu
-            }
-            return (true, delta.to_i64() * 60 - sub)
-        }
-        return (false, (w.start.to_u64() - wmu).to_i64() * 60 - sub)
-    }
-    (false, (s.windows[0].start.to_u64() + MINUTES_PER_WEEK - wmu).to_i64() * 60 - sub)
+    next_dur_windows(s, wm, sub)
 }
 
 /// `(is_open_now, timestamp_of_next_transition)`.
