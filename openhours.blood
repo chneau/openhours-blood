@@ -644,8 +644,97 @@ fn scan_word(mut windows: Vec<TimeWindow>, run_start_in: u64, w: u64, word: u64)
     run_start
 }
 
+@inline(always)
+@overflow(wrap)
+fn set_bits_only(mut bm: [u64; 158], lo: u64, hi: u64) {
+    let fw = lo >> 6
+    let lw = (hi - 1) >> 6
+    let first_shift = lo & 63
+    let first_mask: u64 = ALL_ONES << first_shift
+    let one: u64 = 1
+    if fw == lw {
+        let last_bits = hi & 63
+        let last_mask: u64 = if last_bits != 0 { (one << last_bits) - 1 } else { ALL_ONES }
+        bm[fw] |= first_mask & last_mask
+        return
+    }
+    bm[fw] |= first_mask
+    let w = fw + 1
+    while w < lw {
+        bm[w] = ALL_ONES
+        w += 1
+    }
+    let last_bits = hi & 63
+    let last_mask: u64 = if last_bits != 0 { (one << last_bits) - 1 } else { ALL_ONES }
+    bm[lw] |= last_mask
+}
+
+@inline(always)
+@overflow(wrap)
+fn try_parse_short_single_range(
+    trimmed: view str,
+    mut bm: [u64; 158],
+    mut windows: Vec<TimeWindow>,
+) -> bool {
+    if trimmed.len() != 17 { return false }
+    let p: [u8] = trimmed
+    if p[2] != '-' || p[5] != ' ' || p[11] != '-' { return false }
+    let a_opt = day_index(trimmed[0..2])
+    let b_opt = day_index(trimmed[3..5])
+    if a_opt is .None || b_opt is .None { return false }
+    let s_opt = parse_time_min(trimmed[6..11])
+    let e_opt = parse_time_min(trimmed[12..17])
+    if s_opt is .None || e_opt is .None { return false }
+    let a = a_opt ?? 0
+    let b = b_opt ?? 0
+    let s = s_opt ?? 0
+    let e = e_opt ?? 0
+    if s >= e { return false }
+    if s == 0 && e == DAY_MINUTES.to_u32() { return false }
+    let mask: u8 = 0
+    let cur: u8 = a
+    loop {
+        let one: u8 = 1
+        mask |= one << cur
+        if cur == b { break }
+        cur = if cur == 6 { 0 } else { cur + 1 }
+    }
+    for d in 0..7u64 {
+        let bit: u32 = 1
+        if (mask.to_u32() & (bit << d.to_u32())) == 0 { continue }
+        let base = d * DAY_MINUTES
+        let lo = base + s.to_u64()
+        let hi = base + e.to_u64()
+        set_bits_only(mut bm, lo, hi)
+        windows.push(TimeWindow { start: lo.to_u32(), end: hi.to_u32() })
+    }
+    true
+}
+
 /// Parse an expression and return a standalone schedule.
 pub fn parse(expression: str) -> Schedule {
+    let trimmed: view str = trim_ascii(expression)
+    if trimmed.len() == 17 {
+        let bm: [u64; 158] = [0; 158]
+        let windows: Vec<TimeWindow> = Vec.with_capacity(5)
+        if try_parse_short_single_range(trimmed, mut bm, mut windows) {
+            let expr_copy = expression.clone()
+            return Schedule {
+                expression: expr_copy,
+                windows,
+                bitmask: bm,
+                is247: false,
+                table: Vec.new(),
+                table_run: Vec.new(),
+                fast: Vec.new(),
+            }
+        }
+    }
+    parse_general(expression)
+}
+
+@inline(never)
+fn parse_general(expression: str) -> Schedule {
     let bm: [u64; 158] = [0; 158]
     let windows: Vec<TimeWindow> = Vec.with_capacity(5)
     let track_ok = true
@@ -775,12 +864,13 @@ fn floor_div60(v: i64) -> i64 {
 }
 
 @inline(always)
+@overflow(wrap)
 fn week_minute(at: i64) -> u32 {
+    if at >= 0 && at < 0x8000_0000 {
+        let a = at.to_u32()
+        return (a / 60 + 4320) % 10080
+    }
     if at >= 0 {
-        if at < 0x8000_0000 {
-            let a = at.to_u32()
-            return (a / 60 + 4320) % 10080
-        }
         return ((at.to_u64() / 60 + 4320) % 10080).to_u32()
     }
     let mn = -((-at + 59) / 60)
@@ -790,20 +880,22 @@ fn week_minute(at: i64) -> u32 {
 }
 
 @inline(always)
+@overflow(wrap)
 fn sub_minute(at: i64) -> i64 {
     let mn = floor_div60(at)
     at - mn * 60
 }
 
 @inline(always)
+@overflow(wrap)
 fn time_parts(at: i64) -> (u32, i64) {
+    if at >= 0 && at < 0x8000_0000 {
+        let a = at.to_u32()
+        let q = a / 60
+        let wm = (q + 4320) % 10080
+        return (wm, at - q.to_i64() * 60)
+    }
     if at >= 0 {
-        if at < 0x8000_0000 {
-            let a = at.to_u32()
-            let q = a / 60
-            let wm = (q + 4320) % 10080
-            return (wm, at - q.to_i64() * 60)
-        }
         let minutes = at.to_u64() / 60
         let wm = ((minutes + 4320) % 10080).to_u32()
         let sub = (at.to_u64() - minutes * 60).to_i64()
@@ -816,6 +908,7 @@ fn time_parts(at: i64) -> (u32, i64) {
 }
 
 
+@overflow(wrap)
 fn week_delta(wm: u32, start: u32) -> u32 {
     let diff = wm.to_i64() - start.to_i64()
     let raw = diff % 10080
@@ -824,6 +917,7 @@ fn week_delta(wm: u32, start: u32) -> u32 {
 }
 
 @inline(always)
+@overflow(wrap)
 fn bit_at(s: Schedule, wm: u32) -> bool {
     let word = s.bitmask[(wm >> 6).to_u64()]
     ((word >> (wm & 63).to_u64()) & 1) != 0
@@ -874,11 +968,13 @@ fn next_change(s: Schedule, wm: u32) -> u32 {
 }
 
 @inline(always)
+@overflow(wrap)
 pub fn is_open(s: Schedule, at: i64) -> bool {
     bit_at(s, week_minute(at))
 }
 
 @inline(never)
+@overflow(wrap)
 fn get_time_to_open_search(s: Schedule, wm: u32, sub: i64) -> Option<i64> {
     let n = s.windows.len()
     if bit_at(s, wm) { return .Some(0) }
@@ -899,18 +995,22 @@ fn get_time_to_open_search(s: Schedule, wm: u32, sub: i64) -> Option<i64> {
 
 /// Seconds until the schedule next opens, or 0 if already open.
 @inline(always)
+@overflow(wrap)
 pub fn get_time_to_open(s: Schedule, now: i64) -> Option<i64> {
+    if s.fast.len() == 16384 {
+        let parts = time_parts(now)
+        let wm = parts.0
+        let sub = parts.1
+        let t = s.fast.items[(wm & 0x3fff).to_u64()]
+        if (t & FAST_OPEN) != 0 { return .Some(0) }
+        return .Some((t & FAST_SEC).to_i64().wrapping_sub(sub))
+    }
     let n = s.windows.len()
     if n == 0 { return .None }
     if s.is247 { return .Some(0) }
     let parts = time_parts(now)
     let wm = parts.0
     let sub = parts.1
-    if s.fast.len() == 16384 {
-        let t = s.fast.items[(wm & 0x3fff).to_u64()]
-        if (t & FAST_OPEN) != 0 { return .Some(0) }
-        return .Some((t & FAST_SEC).to_i64().wrapping_sub(sub))
-    }
     if s.table.len() == MINUTES_PER_WEEK {
         let t = s.table.items[wm.to_u64()]
         if (t & 0x8000) != 0 { return .Some(0) }
@@ -949,6 +1049,7 @@ fn run_len(s: Schedule, k: u64, wrap: bool) -> u32 {
 }
 
 @inline(never)
+@overflow(wrap)
 fn duration_search_windows(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Option<i64> {
     let n = s.windows.len()
     let req_min: u32 = ((min_duration + 59) / 60).to_u32()
@@ -990,6 +1091,7 @@ fn duration_search_windows(s: Schedule, wm: u32, sub: i64, min_duration: i64) ->
 }
 
 @inline(always)
+@overflow(wrap)
 fn duration_search_fast(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Option<i64> {
     let req_min = ((min_duration + 59) / 60).to_u64()
     let wmu = wm.to_u64()
@@ -1023,6 +1125,7 @@ fn duration_search_fast(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Op
 }
 
 @inline(always)
+@overflow(wrap)
 fn duration_search_table(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Option<i64> {
     let wmu = wm.to_u64()
     let limit = wmu + MINUTES_PER_WEEK
@@ -1064,18 +1167,24 @@ fn duration_search_table(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> O
 /// Seconds until a window at least `min_duration` long next opens, or 0 if
 /// the schedule is already open and stays open long enough.
 @inline(always)
+@overflow(wrap)
 pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -> Option<i64> {
+    if min_duration <= 0 {
+        if s.windows.len() == 0 { return .None }
+        return .Some(0)
+    }
+    if min_duration > MINUTES_PER_WEEK.to_i64() * 60 { return .None }
+    if s.fast.len() == 16384 {
+        let parts = time_parts(now)
+        return duration_search_fast(s, parts.0, parts.1, min_duration)
+    }
     let n = s.windows.len()
     if n == 0 { return .None }
-    if min_duration <= 0 { return .Some(0) }
-    if min_duration > MINUTES_PER_WEEK.to_i64() * 60 { return .None }
     if s.is247 { return .Some(0) }
     let parts = time_parts(now)
     let wm = parts.0
     let sub = parts.1
-    if s.fast.len() == 16384 {
-        duration_search_fast(s, wm, sub, min_duration)
-    } else if s.table.len() == MINUTES_PER_WEEK {
+    if s.table.len() == MINUTES_PER_WEEK {
         duration_search_table(s, wm, sub, min_duration)
     } else {
         duration_search_windows(s, wm, sub, min_duration)
@@ -1084,6 +1193,7 @@ pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -
 
 /// Earliest timestamp at or after `from` where the schedule opens for at least `duration` seconds.
 @inline(always)
+@overflow(wrap)
 pub fn when(s: Schedule, from: i64, duration: i64) -> Option<i64> {
     match get_time_to_open_for_duration(s, from, duration) {
         .Some(d) => .Some(from + d),
@@ -1092,6 +1202,7 @@ pub fn when(s: Schedule, from: i64, duration: i64) -> Option<i64> {
 }
 
 @inline(never)
+@overflow(wrap)
 fn next_dur_windows(s: Schedule, wm: u32, sub: i64) -> (bool, i64) {
     let wmu = wm.to_u64()
     let n = s.windows.len()
@@ -1118,18 +1229,22 @@ fn next_dur_windows(s: Schedule, wm: u32, sub: i64) -> (bool, i64) {
 
 /// `(is_open_now, seconds_until_next_transition)`.
 @inline(always)
+@overflow(wrap)
 pub fn next_dur(s: Schedule, from: i64) -> (bool, i64) {
+    if s.fast.len() == 16384 {
+        let parts = time_parts(from)
+        let wm = parts.0
+        let sub = parts.1
+        let t = s.fast.items[(wm & 0x3fff).to_u64()]
+        let open_now = (t & FAST_OPEN) != 0
+        return (open_now, (t & FAST_SEC).to_i64().wrapping_sub(sub))
+    }
     let n = s.windows.len()
     if n == 0 { return (false, 0) }
     if s.is247 { return (true, SECONDS_PER_WEEK) }
     let parts = time_parts(from)
     let wm = parts.0
     let sub = parts.1
-    if s.fast.len() == 16384 {
-        let t = s.fast.items[(wm & 0x3fff).to_u64()]
-        let open_now = (t & FAST_OPEN) != 0
-        return (open_now, (t & FAST_SEC).to_i64().wrapping_sub(sub))
-    }
     if s.table.len() == MINUTES_PER_WEEK {
         let t = s.table.items[wm.to_u64()]
         let open_now_t = (t & 0x8000) != 0
@@ -1141,6 +1256,7 @@ pub fn next_dur(s: Schedule, from: i64) -> (bool, i64) {
 
 /// `(is_open_now, timestamp_of_next_transition)`.
 @inline(always)
+@overflow(wrap)
 pub fn next_date(s: Schedule, from: i64) -> (bool, i64) {
     let n = s.windows.len()
     if n == 0 { return (false, from) }

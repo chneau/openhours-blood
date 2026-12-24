@@ -7,61 +7,27 @@ const TARGET_NS: u64 = 500_000_000
 const MAX_REPS: u64 = 1 << 20
 const TYPICAL: str = "Mo-Fr 08:00-12:00, 13:00-17:00; Sa 08:00-12:00"
 
-fn from168(i: u64) -> i64 {
-    START + (i % 168).to_i64() * 3600
-}
-
 fn push2(mut s: str, v: u64) {
     if v < 10 { s.push_byte('0') }
     s.push_u64(v)
 }
 
-fn measure<T>(step: u64, label: str, base_n: u64, mut state: T, work: (mut T, u64) -> u64)
+fn report(step: u64, label: str, elapsed: u64, total: u64, bytes_before: u64, bytes_after: u64)
     needs { std.sys.Stdio }
     fails { std.sys.IoError } {
-    let reps: u64 = 1
-    let sink: u64 = 0
-
-    while true {
-        let t0 = std.perf.now_ns()
-        let acc: u64 = 0
-        for _ in 0..reps {
-            for i in 0..base_n {
-                acc = acc.wrapping_add(work(mut state, i))
-            }
-        }
-        let elapsed = std.perf.now_ns() - t0
-        sink = sink.wrapping_add(acc)
-        if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
-        reps *= 2
-    }
-
-    let bytes_before = std.perf.heap_bytes()
-    let t0 = std.perf.now_ns()
-    let acc2: u64 = 0
-    let total: u64 = 0
-    while std.perf.now_ns() - t0 < TARGET_NS {
-        for _ in 0..reps {
-            for i in 0..base_n {
-                acc2 = acc2.wrapping_add(work(mut state, i))
-            }
-        }
-        total += reps * base_n
-    }
-    let elapsed = std.perf.now_ns() - t0
-    let bytes_after = std.perf.heap_bytes()
-    sink = sink.wrapping_add(acc2)
-    let keep = std.u64.black_box(sink)
-    if keep == 0xdead_beef {
-        std.sys.Stdio.write_out("")?
-    }
-
     let per_op_us = (elapsed.to_f64() / total.to_f64()) / 1000.0
     let per_op_bytes = (bytes_after - bytes_before).to_f64() / total.to_f64()
     let unit = if step == 10 { "obj" } else { "op" }
     std.sys.Stdio.write_out(
         "$step. $label (${std.text.fmt_f64_fixed(per_op_us, 5)} us/$unit, ${std.text.fmt_f64_fixed(per_op_bytes, 2)} B/$unit)\n"
     )?
+}
+
+fn keep(sink: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let v = std.u64.black_box(sink)
+    if v == 0xdead_beef {
+        std.sys.Stdio.write_out("")?
+    }
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -74,58 +40,354 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
     for i in 0..168 {
         hour_timeline.push(START + i.to_i64() * 3600)
     }
-
-    // 1. is_open (Rolling 100k timeline)
     let timeline: Vec<i64> = Vec.with_capacity(100_000)
     for i in 0..100_000 {
         timeline.push(START + i.to_i64() * 60)
     }
-    measure(1, "is_open (Rolling 100k timeline)", 100_000, mut sch,
-        { s, i => if openhours.is_open(s, timeline[i]) { 1 } else { 0 } })?
+
+    // 1. is_open (Rolling 100k timeline)
+    {
+        let base_n: u64 = 100_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    if openhours.is_open(sch, timeline[i]) { acc = acc.wrapping_add(1) }
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    if openhours.is_open(sch, timeline[i]) { acc2 = acc2.wrapping_add(1) }
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(1, "is_open (Rolling 100k timeline)", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 2. is_open (Pure 1M call)
-    measure(2, "is_open (Pure 1M call)", 1_000_000, mut sch,
-        { s, _ => if openhours.is_open(s, fixed_time) { 1 } else { 0 } })?
+    {
+        let base_n: u64 = 1_000_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for _ in 0..base_n {
+                    if openhours.is_open(sch, fixed_time) { acc = acc.wrapping_add(1) }
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for _ in 0..base_n {
+                    if openhours.is_open(sch, fixed_time) { acc2 = acc2.wrapping_add(1) }
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(2, "is_open (Pure 1M call)", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 3. get_time_to_open
-    measure(3, "get_time_to_open", 10_000, mut sch,
-        { s, i => (openhours.get_time_to_open(s, hour_timeline[i % 168]) ?? 0).to_u64() })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            let idx: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    idx = i % 168
+                    acc = acc.wrapping_add((openhours.get_time_to_open(sch, hour_timeline[idx]) ?? 0).to_u64())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc2 = acc2.wrapping_add((openhours.get_time_to_open(sch, hour_timeline[idx]) ?? 0).to_u64())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(3, "get_time_to_open", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 4. get_time_to_open_for_duration 4h
-    measure(4, "get_time_to_open_for_duration 4h", 10_000, mut sch,
-        { s, i => (openhours.get_time_to_open_for_duration(s, hour_timeline[i % 168], FOUR_HOURS) ?? 0).to_u64() })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc = acc.wrapping_add((openhours.get_time_to_open_for_duration(sch, hour_timeline[idx], FOUR_HOURS) ?? 0).to_u64())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc2 = acc2.wrapping_add((openhours.get_time_to_open_for_duration(sch, hour_timeline[idx], FOUR_HOURS) ?? 0).to_u64())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(4, "get_time_to_open_for_duration 4h", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 5. when 4h
-    measure(5, "when 4h", 10_000, mut sch,
-        { s, i => (openhours.when(s, hour_timeline[i % 168], FOUR_HOURS) ?? 0).to_u64() })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc = acc.wrapping_add((openhours.when(sch, hour_timeline[idx], FOUR_HOURS) ?? 0).to_u64())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc2 = acc2.wrapping_add((openhours.when(sch, hour_timeline[idx], FOUR_HOURS) ?? 0).to_u64())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(5, "when 4h", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 6. next_dur
-    measure(6, "next_dur", 10_000, mut sch,
-        { s, i => {
-            let r = openhours.next_dur(s, hour_timeline[i % 168])
-            r.1.to_u64().wrapping_add(if r.0 { 1 } else { 0 })
-        } })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    let r = openhours.next_dur(sch, hour_timeline[idx])
+                    acc = acc.wrapping_add(r.1.to_u64().wrapping_add(if r.0 { 1 } else { 0 }))
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    let r = openhours.next_dur(sch, hour_timeline[idx])
+                    acc2 = acc2.wrapping_add(r.1.to_u64().wrapping_add(if r.0 { 1 } else { 0 }))
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(6, "next_dur", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 7. next_date
-    measure(7, "next_date", 10_000, mut sch,
-        { s, i => openhours.next_date(s, hour_timeline[i % 168]).1.to_u64() })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc = acc.wrapping_add(openhours.next_date(sch, hour_timeline[idx]).1.to_u64())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    let idx = i % 168
+                    acc2 = acc2.wrapping_add(openhours.next_date(sch, hour_timeline[idx]).1.to_u64())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(7, "next_date", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 8. parse (Cached / Interned)
     let cache = openhours.Cache.new()
-    measure(8, "parse (Cached / Interned)", 10_000, mut cache,
-        { mut c, _ => {
-            let h = c.parse(TYPICAL)
-            c.entries.items[h].windows.len()
-        } })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for _ in 0..base_n {
+                    let h = cache.parse(TYPICAL)
+                    acc = acc.wrapping_add(cache.entries.items[h].windows.len())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for _ in 0..base_n {
+                    let h = cache.parse(TYPICAL)
+                    acc2 = acc2.wrapping_add(cache.entries.items[h].windows.len())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(8, "parse (Cached / Interned)", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 9. JSON Deserialize
     let json = openhours.serialize_json(sch)
     let cache_json = openhours.Cache.new()
-    measure(9, "JSON Deserialize", 10_000, mut cache_json,
-        { mut c, _ => {
-            let h = c.deserialize_json(json) ?? 0
-            c.entries.items[h].windows.len()
-        } })?
+    {
+        let base_n: u64 = 10_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for _ in 0..base_n {
+                    let h = cache_json.deserialize_json(json) ?? 0
+                    acc = acc.wrapping_add(cache_json.entries.items[h].windows.len())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for _ in 0..base_n {
+                    let h = cache_json.deserialize_json(json) ?? 0
+                    acc2 = acc2.wrapping_add(cache_json.entries.items[h].windows.len())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(9, "JSON Deserialize", elapsed, total, bytes_before, bytes_after)?
+    }
 
     // 10. Stress Test (5,000 unique objects): precomputed distinct expressions.
     let pool: Vec<str> = Vec.with_capacity(5_000)
@@ -145,8 +407,40 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         push2(mut s, d)
         pool.push(s)
     }
-    measure(10, "Stress Test (5,000 unique objects)", 5_000, mut pool,
-        { p, i => openhours.parse(p[i]).windows.len() })?
+    {
+        let base_n: u64 = 5_000
+        let reps: u64 = 1
+        let sink: u64 = 0
+        while true {
+            let t0 = std.perf.now_ns()
+            let acc: u64 = 0
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    acc = acc.wrapping_add(openhours.parse(pool[i]).windows.len())
+                }
+            }
+            sink = sink.wrapping_add(acc)
+            let elapsed = std.perf.now_ns() - t0
+            if elapsed >= TARGET_NS || reps >= MAX_REPS { break }
+            reps *= 2
+        }
+        let bytes_before = std.perf.heap_bytes()
+        let t0 = std.perf.now_ns()
+        let acc2: u64 = 0
+        let total: u64 = 0
+        while std.perf.now_ns() - t0 < TARGET_NS {
+            for _ in 0..reps {
+                for i in 0..base_n {
+                    acc2 = acc2.wrapping_add(openhours.parse(pool[i]).windows.len())
+                }
+            }
+            total = total.wrapping_add(reps.wrapping_mul(base_n))
+        }
+        let elapsed = std.perf.now_ns() - t0
+        let bytes_after = std.perf.heap_bytes()
+        keep(sink.wrapping_add(acc2))?
+        report(10, "Stress Test (5,000 unique objects)", elapsed, total, bytes_before, bytes_after)?
+    }
 
     std.sys.Stdio.write_out("\nDone.\n")?
 }
