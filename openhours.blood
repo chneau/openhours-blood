@@ -715,6 +715,16 @@ fn fill_day_range(mut bm: [u64; 158], mut windows: Vec<TimeWindow>, day: u64, st
 
 @inline(always)
 @overflow(wrap)
+fn fill_day_range_at(mut bm: [u64; 158], mut windows: Vec<TimeWindow>, idx: u64, day: u64, start_min: u32, end_min: u32) {
+    let base = day * DAY_MINUTES
+    let lo = base + start_min.to_u64()
+    let hi = base + end_min.to_u64()
+    set_bits_only(mut bm, lo, hi)
+    windows[idx] = TimeWindow { start: lo.to_u32(), end: hi.to_u32() }
+}
+
+@inline(always)
+@overflow(wrap)
 fn set_bits_only(mut bm: [u64; 158], lo: u64, hi: u64) {
     let fw = lo >> 6
     let lw = (hi - 1) >> 6
@@ -733,64 +743,67 @@ fn set_bits_only(mut bm: [u64; 158], lo: u64, hi: u64) {
 
 @inline(always)
 @overflow(wrap)
-fn try_parse_short_single_range(
-    trimmed: view str,
-    mut bm: [u64; 158],
-    mut windows: Vec<TimeWindow>,
-) -> bool {
-    if trimmed.len() != 17 { return false }
+fn short_single_range_spec(trimmed: view str) -> Option<u64> {
+    if trimmed.len() != 17 { return .None }
     let p: [u8] = trimmed
     if p[2] != '-' || p[5] != ' ' || p[8] != ':' || p[11] != '-' || p[14] != ':' {
-        return false
+        return .None
     }
     let a = day_pair(p[0], p[1])
     let b = day_pair(p[3], p[4])
-    if a > 6 || b > 6 { return false }
+    if a > 6 || b > 6 { return .None }
     let hs = two_digits(p[6], p[7])
     let ms = two_digits(p[9], p[10])
-    if hs > 23 || ms > 59 { return false }
+    if hs > 23 || ms > 59 { return .None }
     let start_min: u32 = hs.to_u32() * 60 + ms.to_u32()
     let he = two_digits(p[12], p[13])
     let me = two_digits(p[15], p[16])
     let end_min: u32 = 0
     if he == 24 {
-        if me != 0 { return false }
+        if me != 0 { return .None }
         end_min = DAY_MINUTES.to_u32()
     } else {
-        if he > 23 || me > 59 { return false }
+        if he > 23 || me > 59 { return .None }
         end_min = he.to_u32() * 60 + me.to_u32()
     }
-    if start_min >= end_min { return false }
-    if start_min == 0 && end_min == DAY_MINUTES.to_u32() { return false }
-    if a <= b {
-        let d = a.to_u64()
-        let last = b.to_u64()
-        while d <= last {
-            fill_day_range(mut bm, mut windows, d, start_min, end_min)
-            d += 1
-        }
-    } else {
-        let d: u64 = 0
-        let last = b.to_u64()
-        while d <= last {
-            fill_day_range(mut bm, mut windows, d, start_min, end_min)
-            d += 1
-        }
-        d = a.to_u64()
-        while d <= 6 {
-            fill_day_range(mut bm, mut windows, d, start_min, end_min)
-            d += 1
-        }
-    }
-    true
+    if start_min >= end_min { return .None }
+    if start_min == 0 && end_min == DAY_MINUTES.to_u32() { return .None }
+    .Some(a.to_u64() | (b.to_u64() << 8) | (start_min.to_u64() << 16) | (end_min.to_u64() << 32))
 }
 
 /// Parse an expression and return a standalone schedule.
 pub fn parse(expression: str) -> Schedule {
     if expression.len() == 17 {
-        let bm: [u64; 158] = [0; 158]
-        let windows: Vec<TimeWindow> = Vec.with_capacity(5)
-        if try_parse_short_single_range(expression, mut bm, mut windows) {
+        if short_single_range_spec(expression) is .Some(spec) {
+            let av = spec & 0xff
+            let bv = (spec >> 8) & 0xff
+            let start_min = ((spec >> 16) & 0x7ff).to_u32()
+            let end_min = ((spec >> 32) & 0x7ff).to_u32()
+            let count = if av <= bv { bv - av + 1 } else { bv + 8 - av }
+            let bm: [u64; 158] = [0; 158]
+            let windows: Vec<TimeWindow> = Vec.filled(count, TimeWindow { start: 0, end: 0 })
+            let idx: u64 = 0
+            if av <= bv {
+                let d = av
+                while d <= bv {
+                    fill_day_range_at(mut bm, mut windows, idx, d, start_min, end_min)
+                    idx += 1
+                    d += 1
+                }
+            } else {
+                let d: u64 = 0
+                while d <= bv {
+                    fill_day_range_at(mut bm, mut windows, idx, d, start_min, end_min)
+                    idx += 1
+                    d += 1
+                }
+                d = av
+                while d <= 6 {
+                    fill_day_range_at(mut bm, mut windows, idx, d, start_min, end_min)
+                    idx += 1
+                    d += 1
+                }
+            }
             let expr_copy = own_str(expression)
             return Schedule {
                 expression: expr_copy,
