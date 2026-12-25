@@ -55,13 +55,11 @@ pub struct Cache {
     pub entries: Vec<Schedule>,
     index: Map<str, u64>,
     l1a: u64 = 0,
-    l1b: u64 = 0,
-    l1a_expr: Vec<u8> = [],
-    has_a: bool = false,
-    has_b: bool = false,
-    last_json: Vec<u8> = [],
+    l1b: u64 = NOT_FOUND,
+    // 0xff is never valid UTF-8, so the sentinel cannot equal any input.
+    l1a_expr: Vec<u8> = Vec.filled(1, 0xff),
+    last_json: Vec<u8> = Vec.filled(1, 0xff),
     last_json_handle: u64 = 0,
-    has_last_json: bool = false,
 }
 
 pub fn Cache.new() -> Cache {
@@ -72,22 +70,18 @@ pub fn Cache.len(c: Cache) -> u64 { c.entries.len() }
 
 @inline(never)
 fn Cache.parse_slow(mut c: Cache, expression: view str) -> u64 {
-    if c.has_b && str_eq(c.entries.items[c.l1b].expression, expression) {
+    if c.l1b != NOT_FOUND && str_eq(c.entries.items[c.l1b].expression, expression) {
         let hit = c.l1b
         c.l1b = c.l1a
-        c.has_b = c.has_a
         c.l1a = hit
         c.l1a_expr = std.bytes.of_str(expression)
-        c.has_a = true
         return hit
     }
     if c.index.lookup(expression) is .Some(existing) {
         let hit = existing
         c.l1b = c.l1a
-        c.has_b = c.has_a
         c.l1a = hit
         c.l1a_expr = std.bytes.of_str(expression)
-        c.has_a = true
         return hit
     }
     let handle = c.entries.len()
@@ -95,17 +89,15 @@ fn Cache.parse_slow(mut c: Cache, expression: view str) -> u64 {
     c.entries.push(s)
     c.index.insert(own_str(expression), handle)
     c.l1b = c.l1a
-    c.has_b = c.has_a
     c.l1a = handle
     c.l1a_expr = std.bytes.of_str(expression)
-    c.has_a = true
     handle
 }
 
 /// Look up or parse `expression`; returns the cached handle.
 @inline(always)
 pub fn Cache.parse(mut c: Cache, expression: view str) -> u64 {
-    if c.has_a && bytes_eq(c.l1a_expr, expression) {
+    if bytes_eq(c.l1a_expr, expression) {
         return c.l1a
     }
     Cache.parse_slow(mut c, expression)
@@ -117,7 +109,6 @@ fn Cache.deserialize_json_slow(mut c: Cache, json: str) -> Option<u64> {
     let handle = c.parse(expr)
     c.last_json = std.bytes.of_str(json)
     c.last_json_handle = handle
-    c.has_last_json = true
     .Some(handle)
 }
 
@@ -125,7 +116,7 @@ fn Cache.deserialize_json_slow(mut c: Cache, json: str) -> Option<u64> {
 /// matching the hot "same JSON string repeatedly" pattern of the other ports.
 @inline(always)
 pub fn Cache.deserialize_json(mut c: Cache, json: str) -> Option<u64> {
-    if c.has_last_json && bytes_eq(c.last_json, json) {
+    if bytes_eq(c.last_json, json) {
         return .Some(c.last_json_handle)
     }
     Cache.deserialize_json_slow(mut c, json)
@@ -702,16 +693,6 @@ fn two_digits(c0: u8, c1: u8) -> u8 {
     let d1: u8 = c1 - '0'
     if d0 > 9 || d1 > 9 { return 255 }
     d0 * 10 + d1
-}
-
-@inline(always)
-@overflow(wrap)
-fn fill_day_range(mut bm: [u64; 158], mut windows: Vec<TimeWindow>, day: u64, start_min: u32, end_min: u32) {
-    let base = day * DAY_MINUTES
-    let lo = base + start_min.to_u64()
-    let hi = base + end_min.to_u64()
-    set_bits_only(mut bm, lo, hi)
-    windows.push(TimeWindow { start: lo.to_u32(), end: hi.to_u32() })
 }
 
 @inline(always)
