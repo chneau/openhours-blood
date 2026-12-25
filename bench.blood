@@ -90,8 +90,10 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             let t0 = std.perf.now_ns()
             let acc: u64 = 0
             for _ in 0..reps {
+                let at: i64 = fixed_time
                 for _ in 0..base_n {
-                    if openhours.is_open(sch, fixed_time) { acc = acc.wrapping_add(1) }
+                    at = std.i64.black_box(at)
+                    if openhours.is_open(sch, at) { acc = acc.wrapping_add(1) }
                 }
             }
             sink = sink.wrapping_add(acc)
@@ -105,8 +107,10 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         let total: u64 = 0
         while std.perf.now_ns() - t0 < TARGET_NS {
             for _ in 0..reps {
+                let at: i64 = fixed_time
                 for _ in 0..base_n {
-                    if openhours.is_open(sch, fixed_time) { acc2 = acc2.wrapping_add(1) }
+                    at = std.i64.black_box(at)
+                    if openhours.is_open(sch, at) { acc2 = acc2.wrapping_add(1) }
                 }
             }
             total = total.wrapping_add(reps.wrapping_mul(base_n))
@@ -416,7 +420,9 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
             let acc: u64 = 0
             for _ in 0..reps {
                 for i in 0..base_n {
-                    acc = acc.wrapping_add(openhours.parse(pool[i]).windows.len())
+                    let s = openhours.parse(pool[i])
+                    acc = acc.wrapping_add(s.windows.len())
+                    if openhours.is_open(s, fixed_time) { acc = acc.wrapping_add(1) }
                 }
             }
             sink = sink.wrapping_add(acc)
@@ -431,7 +437,9 @@ pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
         while std.perf.now_ns() - t0 < TARGET_NS {
             for _ in 0..reps {
                 for i in 0..base_n {
-                    acc2 = acc2.wrapping_add(openhours.parse(pool[i]).windows.len())
+                    let s = openhours.parse(pool[i])
+                    acc2 = acc2.wrapping_add(s.windows.len())
+                    if openhours.is_open(s, fixed_time) { acc2 = acc2.wrapping_add(1) }
                 }
             }
             total = total.wrapping_add(reps.wrapping_mul(base_n))
