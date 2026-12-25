@@ -358,3 +358,15 @@ test "prepared table matches fallback queries" {
     assert next_dur(s, at) == (true, 5 * 3600)
     assert next_dur(s, MON - 3 * 3600) == (false, 3600)
 }
+
+test "prepared duration skips next runs shorter than requested" {
+    let s = parse("Mo 10:00-11:00")
+    s.prepare()
+    let at = MON + 10 * 3600 + 30 * 60
+    assert get_time_to_open_for_duration(s, at, 2 * 3600) == .None
+    assert get_time_to_open_for_duration(s, at, 45 * 60) == .Some(6 * 24 * 3600 + 23 * 3600 + 30 * 60)
+
+    let s2 = parse("Mo 10:00-11:00; We 10:00-12:00")
+    s2.prepare()
+    assert get_time_to_open_for_duration(s2, at, 90 * 60) == .Some(47 * 3600 + 30 * 60)
+}

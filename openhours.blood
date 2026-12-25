@@ -707,16 +707,6 @@ fn fill_day_range_at(mut bm: [u64; 158], mut windows: Vec<TimeWindow>, idx: u64,
 
 @inline(always)
 @overflow(wrap)
-fn fill_day_range_in(mut s: Schedule, idx: u64, day: u64, start_min: u32, end_min: u32) {
-    let base = day * DAY_MINUTES
-    let lo = base + start_min.to_u64()
-    let hi = base + end_min.to_u64()
-    set_bits_only(mut s.bitmask, lo, hi)
-    s.windows.items[idx] = TimeWindow { start: lo.to_u32(), end: hi.to_u32() }
-}
-
-@inline(always)
-@overflow(wrap)
 fn set_bits_only(mut bm: [u64; 158], lo: u64, hi: u64) {
     let fw = lo >> 6
     let lw = (hi - 1) >> 6
@@ -789,38 +779,50 @@ pub fn parse(expression: str) -> Schedule {
             let end_min = ((spec >> 32) & 0x7ff).to_u32()
             let count = if av <= bv { bv - av + 1 } else { bv + 8 - av }
             let windows: Vec<TimeWindow> = Vec.filled(count, TimeWindow { start: 0, end: 0 })
-            let s = Schedule {
-                expression: own_str(expression),
-                windows,
-                bitmask: [0; 158],
-                is247: false,
-                table: Vec.new(),
-                table_run: Vec.new(),
-                fast: Vec.new(),
-            }
+            let bm: [u64; 158] = [0; 158]
             let idx: u64 = 0
             if av <= bv {
                 let d = av
                 while d <= bv {
-                    fill_day_range_in(mut s, idx, d, start_min, end_min)
+                    let base = d * DAY_MINUTES
+                    let lo = base + start_min.to_u64()
+                    let hi = base + end_min.to_u64()
+                    set_bits_only(mut bm, lo, hi)
+                    windows.items[idx] = TimeWindow { start: lo.to_u32(), end: hi.to_u32() }
                     idx += 1
                     d += 1
                 }
             } else {
                 let d: u64 = 0
                 while d <= bv {
-                    fill_day_range_in(mut s, idx, d, start_min, end_min)
+                    let base = d * DAY_MINUTES
+                    let lo = base + start_min.to_u64()
+                    let hi = base + end_min.to_u64()
+                    set_bits_only(mut bm, lo, hi)
+                    windows.items[idx] = TimeWindow { start: lo.to_u32(), end: hi.to_u32() }
                     idx += 1
                     d += 1
                 }
                 d = av
                 while d <= 6 {
-                    fill_day_range_in(mut s, idx, d, start_min, end_min)
+                    let base = d * DAY_MINUTES
+                    let lo = base + start_min.to_u64()
+                    let hi = base + end_min.to_u64()
+                    set_bits_only(mut bm, lo, hi)
+                    windows.items[idx] = TimeWindow { start: lo.to_u32(), end: hi.to_u32() }
                     idx += 1
                     d += 1
                 }
             }
-            return s
+            return Schedule {
+                expression: own_str(expression),
+                windows,
+                bitmask: bm,
+                is247: false,
+                table: Vec.new(),
+                table_run: Vec.new(),
+                fast: Vec.new(),
+            }
         }
     }
     parse_general(expression)
@@ -1207,7 +1209,7 @@ fn duration_search_fast(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Op
         let sec0 = (t0 & FAST_SEC).to_i64()
         if sec0 - sub >= min_duration { return .Some(0) }
         let nopen = (t0 >> 20) & FAST_MIN
-        let nrun = t0 >> FAST_RUN_SHIFT
+        let nrun = (t0 >> FAST_RUN_SHIFT) & FAST_MIN
         if nrun >= req_min {
             return .Some(nopen.to_i64().wrapping_mul(60).wrapping_sub(sub))
         }
@@ -1216,7 +1218,7 @@ fn duration_search_fast(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Op
         if t0 >= req_thresh {
             return .Some((t0 & FAST_SEC).to_i64().wrapping_sub(sub))
         }
-        cur = wmu + ((t0 >> 20) & FAST_MIN) + (t0 >> FAST_RUN_SHIFT)
+        cur = wmu + ((t0 >> 20) & FAST_MIN) + ((t0 >> FAST_RUN_SHIFT) & FAST_MIN)
     }
     loop {
         if cur >= limit { return .None }
@@ -1227,7 +1229,7 @@ fn duration_search_fast(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Op
         if tc >= req_thresh {
             return .Some((open_at - wmu).to_i64().wrapping_mul(60).wrapping_sub(sub))
         }
-        cur = open_at + (tc >> FAST_RUN_SHIFT)
+        cur = open_at + ((tc >> FAST_RUN_SHIFT) & FAST_MIN)
     }
     .None
 }
