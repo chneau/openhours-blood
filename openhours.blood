@@ -55,10 +55,10 @@ pub struct Cache {
     index: Map<str, u64>,
     l1a: u64 = 0,
     l1b: u64 = 0,
-    l1a_expr: str = "",
+    l1a_expr: Vec<u8> = [],
     has_a: bool = false,
     has_b: bool = false,
-    last_json: str = "",
+    last_json: Vec<u8> = [],
     last_json_handle: u64 = 0,
     has_last_json: bool = false,
 }
@@ -76,7 +76,7 @@ fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
         c.l1b = c.l1a
         c.has_b = c.has_a
         c.l1a = hit
-        c.l1a_expr = own_str(expression)
+        c.l1a_expr = std.bytes.of_str(expression)
         c.has_a = true
         return hit
     }
@@ -85,7 +85,7 @@ fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
         c.l1b = c.l1a
         c.has_b = c.has_a
         c.l1a = hit
-        c.l1a_expr = own_str(expression)
+        c.l1a_expr = std.bytes.of_str(expression)
         c.has_a = true
         return hit
     }
@@ -96,7 +96,7 @@ fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
     c.l1b = c.l1a
     c.has_b = c.has_a
     c.l1a = handle
-    c.l1a_expr = own_str(expression)
+    c.l1a_expr = std.bytes.of_str(expression)
     c.has_a = true
     handle
 }
@@ -104,7 +104,7 @@ fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
 /// Look up or parse `expression`; returns the cached handle.
 @inline(always)
 pub fn Cache.parse(mut c: Cache, expression: str) -> u64 {
-    if c.has_a && str_eq(c.l1a_expr, expression) {
+    if c.has_a && bytes_eq(c.l1a_expr, expression) {
         return c.l1a
     }
     Cache.parse_slow(mut c, expression)
@@ -114,7 +114,7 @@ pub fn Cache.parse(mut c: Cache, expression: str) -> u64 {
 fn Cache.deserialize_json_slow(mut c: Cache, json: str) -> Option<u64> {
     let expr = std.json.decode<str>(json) catch { std.json.Bad { .. } => return .None }
     let handle = c.parse(expr)
-    c.last_json = own_str(json)
+    c.last_json = std.bytes.of_str(json)
     c.last_json_handle = handle
     c.has_last_json = true
     .Some(handle)
@@ -124,7 +124,7 @@ fn Cache.deserialize_json_slow(mut c: Cache, json: str) -> Option<u64> {
 /// matching the hot "same JSON string repeatedly" pattern of the other ports.
 @inline(always)
 pub fn Cache.deserialize_json(mut c: Cache, json: str) -> Option<u64> {
-    if c.has_last_json && str_eq(c.last_json, json) {
+    if c.has_last_json && bytes_eq(c.last_json, json) {
         return .Some(c.last_json_handle)
     }
     Cache.deserialize_json_slow(mut c, json)
@@ -134,6 +134,13 @@ pub fn Cache.deserialize_json(mut c: Cache, json: str) -> Option<u64> {
 fn str_eq(a: str, b: str) -> bool {
     let ab: [u8] = a
     let bb: [u8] = b
+    bytes_eq(ab, bb)
+}
+
+@inline(always)
+fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    let ab = a
+    let bb = b
     let n = ab.len()
     if n != bb.len() { return false }
     if n >= 32 {
@@ -958,7 +965,8 @@ fn time_parts(at: i64) -> (u32, i64) {
     if at >= 0 && at < 0x8000_0000 {
         let a = at.to_u32()
         let q = a / 60
-        let wm = (q + 4320) % 10080
+        let k = (a + 259200) / 604800
+        let wm = q + 4320 - k * 10080
         return (wm, at - q.to_i64() * 60)
     }
     if at >= 0 {
@@ -1323,6 +1331,12 @@ pub fn next_dur(s: Schedule, from: i64) -> (bool, i64) {
 @inline(always)
 @overflow(wrap)
 pub fn next_date(s: Schedule, from: i64) -> (bool, i64) {
+    if s.fast.len() == MINUTES_PER_WEEK {
+        let parts = time_parts(from)
+        let t = s.fast.items[parts.0.to_u64()]
+        let open_now = (t & FAST_OPEN) != 0
+        return (open_now, from + (t & FAST_SEC).to_i64().wrapping_sub(parts.1))
+    }
     let n = s.windows.len()
     if n == 0 { return (false, from) }
     if s.is247 { return (true, from + SECONDS_PER_WEEK) }
