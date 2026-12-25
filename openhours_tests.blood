@@ -306,6 +306,23 @@ test "sub-minute precision" {
     assert when(s, near_close, 60) == .Some(MON + 7 * 86400 + 8 * 3600)
 }
 
+test "cache distinguishes long expressions differing in the middle" {
+    let a = "Mo 08:00-09:00; Tu 08:00-09:00; We 08:00-09:00; Th 08:00-09:00; Fr 08:00-09:00"
+    let b = "Mo 08:00-09:00; Tu 08:00-09:00; Th 08:00-09:00; Th 08:00-09:00; Fr 08:00-09:00"
+    assert a.len() == b.len() && a.len() > 64
+    let c = Cache.new()
+    let ha = c.parse(a)
+    let hb = c.parse(b)
+    assert ha != hb
+    assert c.len() == 2
+    let cj = Cache.new()
+    let ja = serialize_json(parse(a))
+    let jb = serialize_json(parse(b))
+    assert ja.len() > 64 && ja.len() == jb.len()
+    assert cj.deserialize_json(ja) == .Some(0)
+    assert cj.deserialize_json(jb) == .Some(1)
+}
+
 test "cache JSON memoizes payload" {
     let c = Cache.new()
     let json = serialize_json(parse(EXPR))
