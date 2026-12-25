@@ -953,8 +953,9 @@ fn floor_div60(v: i64) -> i64 {
 @overflow(wrap)
 fn week_minute(at: i64) -> u32 {
     if at >= 0 && at < 0x8000_0000 {
-        let a = at.to_u32()
-        return (a / 60 + 4320) % 10080
+        let x = at.to_u64() + 259200
+        let frac = x * 30500568904944
+        return std.u64.mul_hi(frac, 10080).to_u32()
     }
     if at >= 0 {
         return ((at.to_u64() / 60 + 4320) % 10080).to_u32()
@@ -976,11 +977,12 @@ fn sub_minute(at: i64) -> i64 {
 @overflow(wrap)
 fn time_parts(at: i64) -> (u32, i64) {
     if at >= 0 && at < 0x8000_0000 {
-        let a = at.to_u32()
-        let q = a / 60
-        let k = (a + 259200) / 604800
-        let wm = q + 4320 - k * 10080
-        return (wm, at - q.to_i64() * 60)
+        let x = at.to_u64() + 259200
+        let frac = x * 30500568904944
+        let wm = std.u64.mul_hi(frac, 10080)
+        let low = frac * 10080
+        let t = (low >> 58).to_u32()
+        return (wm.to_u32(), (t - (t >> 4)).to_i64())
     }
     if at >= 0 {
         let minutes = at.to_u64() / 60
