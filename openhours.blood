@@ -40,9 +40,10 @@ pub struct Schedule {
     pub table_run: Vec<u16>
     /// Packed per-minute query table with one entry per week minute, built by
     /// `prepare()` alongside `table`: bit 63 set when open; bits 0..19 seconds
-    /// to the next transition; bits 20..33 minutes to the next transition;
-    /// bits 49..62 length in minutes of the relevant open run (remaining when
-    /// open, next run length when closed).
+    /// to the next transition. For closed minutes, bits 20..33 are minutes to
+    /// the next transition (the next open) and bits 49..62 its run length. For
+    /// open minutes, bits 20..33 are minutes to the following open run (after
+    /// this one closes) and bits 49..62 that following run's length.
     pub fast: Vec<u64>
 }
 
@@ -735,8 +736,24 @@ fn set_bits_only(mut bm: [u64; 158], lo: u64, hi: u64) {
         return
     }
     bm[fw] |= first_mask
-    if fw + 1 < lw {
-        std.slice.fill(mut bm[(fw + 1)..lw], ALL_ONES)
+    let k = fw + 1
+    while k + 4 <= lw {
+        bm[k] = ALL_ONES
+        bm[k + 1] = ALL_ONES
+        bm[k + 2] = ALL_ONES
+        bm[k + 3] = ALL_ONES
+        k += 4
+    }
+    if k < lw {
+        bm[k] = ALL_ONES
+        k += 1
+    }
+    if k < lw {
+        bm[k] = ALL_ONES
+        k += 1
+    }
+    if k < lw {
+        bm[k] = ALL_ONES
     }
     bm[lw] |= last_mask
 }
@@ -926,9 +943,17 @@ pub fn Schedule.prepare(mut s: Schedule) {
         let tv = t.items[wm_u]
         let open = (tv & 0x8000) != 0
         let dmin = (tv & 0x7fff).to_u64()
-        let rmin = if open { dmin } else { run_t.items[wm_u].to_u64() }
-        let bits = dmin * 60 | (dmin << 20) | (rmin << FAST_RUN_SHIFT)
-        fast.items[wm_u] = if open { bits | 0x8000_0000_0000_0000 } else { bits }
+        if open {
+            let cm = wm_u + dmin
+            let cmi = if cm >= MINUTES_PER_WEEK { cm - MINUTES_PER_WEEK } else { cm }
+            let nopen = dmin + (t.items[cmi] & 0x7fff).to_u64()
+            let nrun = run_t.items[cmi].to_u64()
+            let bits = dmin * 60 | (nopen << 20) | (nrun << FAST_RUN_SHIFT)
+            fast.items[wm_u] = bits | FAST_OPEN
+        } else {
+            let rmin = run_t.items[wm_u].to_u64()
+            fast.items[wm_u] = dmin * 60 | (dmin << 20) | (rmin << FAST_RUN_SHIFT)
+        }
     }
     s.table = t
     s.table_run = run_t
@@ -1191,7 +1216,12 @@ fn duration_search_fast(s: Schedule, wm: u32, sub: i64, min_duration: i64) -> Op
     if (t0 & FAST_OPEN) != 0 {
         let sec0 = (t0 & FAST_SEC).to_i64()
         if sec0 - sub >= min_duration { return .Some(0) }
-        cur = wmu + ((t0 >> 20) & FAST_MIN)
+        let nopen = (t0 >> 20) & FAST_MIN
+        let nrun = t0 >> FAST_RUN_SHIFT
+        if nrun >= req_min {
+            return .Some(nopen.to_i64().wrapping_mul(60).wrapping_sub(sub))
+        }
+        cur = wmu + nopen + nrun
     } else {
         if t0 >= req_thresh {
             return .Some((t0 & FAST_SEC).to_i64().wrapping_sub(sub))
