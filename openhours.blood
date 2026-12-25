@@ -707,6 +707,16 @@ fn fill_day_range_at(mut bm: [u64; 158], mut windows: Vec<TimeWindow>, idx: u64,
 
 @inline(always)
 @overflow(wrap)
+fn fill_day_range_in(mut s: Schedule, idx: u64, day: u64, start_min: u32, end_min: u32) {
+    let base = day * DAY_MINUTES
+    let lo = base + start_min.to_u64()
+    let hi = base + end_min.to_u64()
+    set_bits_only(mut s.bitmask, lo, hi)
+    s.windows.items[idx] = TimeWindow { start: lo.to_u32(), end: hi.to_u32() }
+}
+
+@inline(always)
+@overflow(wrap)
 fn set_bits_only(mut bm: [u64; 158], lo: u64, hi: u64) {
     let fw = lo >> 6
     let lw = (hi - 1) >> 6
@@ -778,40 +788,39 @@ pub fn parse(expression: str) -> Schedule {
             let start_min = ((spec >> 16) & 0x7ff).to_u32()
             let end_min = ((spec >> 32) & 0x7ff).to_u32()
             let count = if av <= bv { bv - av + 1 } else { bv + 8 - av }
-            let bm: [u64; 158] = [0; 158]
             let windows: Vec<TimeWindow> = Vec.filled(count, TimeWindow { start: 0, end: 0 })
+            let s = Schedule {
+                expression: own_str(expression),
+                windows,
+                bitmask: [0; 158],
+                is247: false,
+                table: Vec.new(),
+                table_run: Vec.new(),
+                fast: Vec.new(),
+            }
             let idx: u64 = 0
             if av <= bv {
                 let d = av
                 while d <= bv {
-                    fill_day_range_at(mut bm, mut windows, idx, d, start_min, end_min)
+                    fill_day_range_in(mut s, idx, d, start_min, end_min)
                     idx += 1
                     d += 1
                 }
             } else {
                 let d: u64 = 0
                 while d <= bv {
-                    fill_day_range_at(mut bm, mut windows, idx, d, start_min, end_min)
+                    fill_day_range_in(mut s, idx, d, start_min, end_min)
                     idx += 1
                     d += 1
                 }
                 d = av
                 while d <= 6 {
-                    fill_day_range_at(mut bm, mut windows, idx, d, start_min, end_min)
+                    fill_day_range_in(mut s, idx, d, start_min, end_min)
                     idx += 1
                     d += 1
                 }
             }
-            let expr_copy = own_str(expression)
-            return Schedule {
-                expression: expr_copy,
-                windows,
-                bitmask: bm,
-                is247: false,
-                table: Vec.new(),
-                table_run: Vec.new(),
-                fast: Vec.new(),
-            }
+            return s
         }
     }
     parse_general(expression)
