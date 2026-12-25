@@ -70,7 +70,7 @@ pub fn Cache.new() -> Cache {
 pub fn Cache.len(c: Cache) -> u64 { c.entries.len() }
 
 @inline(never)
-fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
+fn Cache.parse_slow(mut c: Cache, expression: view str) -> u64 {
     if c.has_b && str_eq(c.entries.items[c.l1b].expression, expression) {
         let hit = c.l1b
         c.l1b = c.l1a
@@ -103,7 +103,7 @@ fn Cache.parse_slow(mut c: Cache, expression: str) -> u64 {
 
 /// Look up or parse `expression`; returns the cached handle.
 @inline(always)
-pub fn Cache.parse(mut c: Cache, expression: str) -> u64 {
+pub fn Cache.parse(mut c: Cache, expression: view str) -> u64 {
     if c.has_a && bytes_eq(c.l1a_expr, expression) {
         return c.l1a
     }
