@@ -68,6 +68,19 @@ test "get_time_to_open before during gaps weekend" {
     assert get_time_to_open(sch, sec(6, 10, 0)) == .Some(22 * 3600)
 }
 
+test "zero wait results are independent" {
+    let now = MON + 10 * 3600
+    let always = parse("24/7")
+    let weekdays = parse("Mo-Fr 09:00-17:00")
+    let wait = get_time_to_open(always, now) ?? -1
+    let slot = get_time_to_open_for_duration(weekdays, now, 3600) ?? -1
+    assert wait == 0 && slot == 0
+    let adjusted = wait + 60
+    assert adjusted == 60 && slot == 0
+    assert get_time_to_open_for_duration(weekdays, now, 3600) == .Some(0)
+    assert get_time_to_open(always, now) == .Some(0)
+}
+
 test "get_time_to_open_for_duration and when" {
     let sch = parse(EXPR)
     assert get_time_to_open_for_duration(sch, sec(0, 10, 0), 2 * 3600) == .Some(0)
