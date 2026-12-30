@@ -1283,6 +1283,7 @@ pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -
         if s.windows.len() == 0 { return .None }
         return .Some(0)
     }
+    if s.is247 { return .Some(0) }
     if min_duration > MINUTES_PER_WEEK.to_i64() * 60 { return .None }
     if s.fast.len() == MINUTES_PER_WEEK {
         let parts = time_parts(now)
@@ -1290,7 +1291,6 @@ pub fn get_time_to_open_for_duration(s: Schedule, now: i64, min_duration: i64) -
     }
     let n = s.windows.len()
     if n == 0 { return .None }
-    if s.is247 { return .Some(0) }
     let parts = time_parts(now)
     let wm = parts.0
     let sub = parts.1

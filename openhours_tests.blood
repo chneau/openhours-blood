@@ -24,6 +24,12 @@ test "parse 24/7" {
     assert is_open(s, MON)
     assert get_time_to_open(s, MON) == .Some(0)
     assert get_time_to_open_for_duration(s, MON, 10 * 3600) == .Some(0)
+    assert get_time_to_open_for_duration(s, MON, 7 * 24 * 3600) == .Some(0)
+    assert get_time_to_open_for_duration(s, MON, 7 * 24 * 3600 + 1) == .Some(0)
+    assert get_time_to_open_for_duration(s, MON, 8 * 24 * 3600) == .Some(0)
+    assert when(s, MON, 8 * 24 * 3600) == .Some(MON)
+    assert get_time_to_open_for_duration(parse(""), MON, 8 * 24 * 3600) == .None
+    assert get_time_to_open_for_duration(parse("24/7 closed"), MON, 8 * 24 * 3600) == .None
     let nd = next_dur(s, MON)
     assert nd.0 && nd.1 == 7 * 24 * 3600
 }
